@@ -158,7 +158,9 @@ namespace {
         e = ErrorUtils::isEqual(targets.size(), decoys.size()); ree;
         e = ErrorUtils::isEqual(targets.front()->size(), decoys.front()->size()); ree;
 
-        const int threadCount = ParallelUtils::numberOfAvailableSystemProcessors();
+        // Keep target/decoy grouping identical and derive it from the configured
+        // worker budget so matching inputs and budgets have matching reductions.
+        const int threadCount = ParallelUtils::globalThreadPoolThreadCount();
 
         QVector<QVector<QVector<float>*>> targetsTranched;
         e = ParallelUtils::trancheVectorForParallelization(

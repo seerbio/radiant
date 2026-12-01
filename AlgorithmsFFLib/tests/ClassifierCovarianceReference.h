@@ -1,6 +1,7 @@
 #pragma once
 // Frozen covariance implementation from 2b6001a8, before the optimization.
-// Keep this independent oracle unchanged when editing the production routine.
+// Arithmetic stays frozen; only the partition count is injectable for testing
+// configured chunking. The default retains the historical hardware grouping.
 #include "EigenUtils.h"
 #include "ParallelUtils.h"
 #include <QtConcurrent/QtConcurrent>
@@ -40,7 +41,8 @@ namespace FrozenCovariance {
         const QVector<QVector<float>*> &decoys,
         const Eigen::VectorX<float> &matTargetsSumMean,
         const Eigen::VectorX<float> &matDecoysSumMean,
-        QVector<ParallelLogicInput> *parallelLogicInputs
+        QVector<ParallelLogicInput> *parallelLogicInputs,
+        int threadCount
         ) {
 
         ERR_INIT
@@ -49,7 +51,6 @@ namespace FrozenCovariance {
         e = ErrorUtils::isEqual(targets.size(), decoys.size()); ree;
         e = ErrorUtils::isEqual(targets.front()->size(), decoys.front()->size()); ree;
 
-        const int threadCount = ParallelUtils::numberOfAvailableSystemProcessors();
 
         QVector<QVector<QVector<float>*>> targetsTranched;
         e = ParallelUtils::trancheVectorForParallelization(
@@ -84,7 +85,8 @@ namespace FrozenCovariance {
         const QVector<QVector<float>*> &targets,
         const QVector<QVector<float>*> &decoys,
         QVector<QVector<float>> *A,
-        QVector<float> *b
+        QVector<float> *b,
+        int threadCount = ParallelUtils::numberOfAvailableSystemProcessors()
     ) {
 
         ERR_INIT
@@ -126,7 +128,8 @@ namespace FrozenCovariance {
             decoys,
             matTargetsSumMean,
             matDecoysSumMean,
-            &parallelLogicInputs
+            &parallelLogicInputs,
+            threadCount
             ); ree;
 
         QFuture<Eigen::MatrixX<float>> futures = QtConcurrent::mapped(

@@ -299,12 +299,16 @@ void ClassifierWeightsManagerTests::covarianceMatchesFrozenBits_data() {
     QTest::addColumn<int>("rows");
     QTest::addColumn<int>("cols");
     QTest::addColumn<int>("pattern");
+    QTest::addColumn<int>("workers");
     for (int rows : {1, 2, 3, 17, 33, 257}) {
         for (int cols : {1, 4, 8, 31, 32, 64}) {
             for (int pattern = 0; pattern < 8; ++pattern) {
                 const QByteArray name = QString("rows%1-cols%2-pattern%3")
                     .arg(rows).arg(cols).arg(pattern).toLatin1();
-                QTest::newRow(name.constData()) << rows << cols << pattern;
+                for (int workers : {1, 2, 7}) {
+                    QTest::newRow((name + "-workers" + QByteArray::number(workers)).constData())
+                        << rows << cols << pattern << workers;
+                }
             }
         }
     }
@@ -314,6 +318,12 @@ void ClassifierWeightsManagerTests::covarianceMatchesFrozenBits() {
     QFETCH(int, rows);
     QFETCH(int, cols);
     QFETCH(int, pattern);
+    QFETCH(int, workers);
+    struct RestorePool {
+        int previous = QThreadPool::globalInstance()->maxThreadCount();
+        ~RestorePool() { QThreadPool::globalInstance()->setMaxThreadCount(previous); }
+    } restore;
+    QThreadPool::globalInstance()->setMaxThreadCount(workers);
     std::mt19937 random(666 + rows * 131 + cols * 17 + pattern);
     QVector<QVector<float>> targetData(rows, QVector<float>(cols));
     QVector<QVector<float>> decoyData(rows, QVector<float>(cols));
@@ -345,7 +355,7 @@ void ClassifierWeightsManagerTests::covarianceMatchesFrozenBits() {
     }
     QVector<QVector<float>> expectedA, actualA;
     QVector<float> expectedB, actualB;
-    QCOMPARE(FrozenCovariance::buildDataClassifier2(targets, decoys, &expectedA, &expectedB), eNoError);
+    QCOMPARE(FrozenCovariance::buildDataClassifier2(targets, decoys, &expectedA, &expectedB, workers), eNoError);
     QCOMPARE(ClassifierWeightsManager::buildDataClassifier2(targets, decoys, &actualA, &actualB), eNoError);
     QCOMPARE(actualA.size(), expectedA.size());
     QCOMPARE(actualB.size(), expectedB.size());
