@@ -1,0 +1,113 @@
+#include "MzMLChunkSizing.h"
+#include "MsReaderMzMLMapped.h"
+#include "MsReaderMzMLLazyLoad.h"
+
+#include <QtTest>
+#include <QTemporaryFile>
+
+class MzMLChunkSizingTests : public QObject {
+    Q_OBJECT
+private slots:
+    void fileSizeCap();
+    void readerResults();
+};
+
+void MzMLChunkSizingTests::fileSizeCap() {
+    const int previous = QThreadPool::globalInstance()->maxThreadCount();
+    QThreadPool::globalInstance()->setMaxThreadCount(7);
+    QCOMPARE(MzMLChunkSizing::chunkCount(1), 1);
+    QCOMPARE(MzMLChunkSizing::chunkCount(MzMLChunkSizing::minimumChunkBytes - 1), 1);
+    QCOMPARE(MzMLChunkSizing::chunkCount(3 * MzMLChunkSizing::minimumChunkBytes), 3);
+    QCOMPARE(MzMLChunkSizing::chunkCount(100 * MzMLChunkSizing::minimumChunkBytes), 7);
+    QThreadPool::globalInstance()->setMaxThreadCount(previous);
+}
+
+void MzMLChunkSizingTests::readerResults() {
+    struct RestorePool {
+        int previous = QThreadPool::globalInstance()->maxThreadCount();
+        ~RestorePool() { QThreadPool::globalInstance()->setMaxThreadCount(previous); }
+    } restore;
+    // Indexed, uncompressed spectra larger than the historical 500 KB overlap.
+    QTemporaryFile synthetic(QDir::tempPath() + "/chunk-sizing-XXXXXX.mzML");
+    QVERIFY(synthetic.open());
+    QByteArray xml("<mzML>\n<spectrumList>\n");
+    QVector<qint64> offsets;
+    for (int scan = 1; scan <= 7; ++scan) {
+        offsets.push_back(xml.size());
+        xml += "<spectrum index=\"" + QByteArray::number(scan - 1) + "\" id=\"scan=" + QByteArray::number(scan) + "\">\n";
+        xml += "<cvParam accession=\"MS:1000511\" value=\"1\"/>\n";
+        xml += "<cvParam accession=\"MS:1000016\" value=\"" + QByteArray::number(scan) + "\" unitName=\"second\"/>\n";
+        for (const char *kind : {"MS:1000514", "MS:1000515"}) {
+            const QVector<double> values(50000, kind[9] == '4' ? 100.0 + scan : 200.0 + scan);
+            const QByteArray bytes(reinterpret_cast<const char *>(values.constData()), values.size() * sizeof(double));
+            xml += "<binaryDataArray>\n<cvParam accession=\"MS:1000523\"/>\n<cvParam accession=\"MS:1000576\"/>\n";
+            xml += "<cvParam accession=\"" + QByteArray(kind) + "\"/>\n<binary>" + bytes.toBase64() + "</binary>\n</binaryDataArray>\n";
+        }
+        xml += "</spectrum>\n";
+    }
+    xml += "</spectrumList>\n<indexList>\n<index name=\"spectrum\">\n";
+    for (int i = 0; i < offsets.size(); ++i)
+        xml += "<offset idRef=\"scan=" + QByteArray::number(i + 1) + "\">" + QByteArray::number(offsets[i]) + "</offset>\n";
+    xml += "</index>\n</indexList>\n</mzML>\n";
+    QCOMPARE(synthetic.write(xml), qint64(xml.size()));
+    synthetic.flush();
+    const QString fixture = QDir(qApp->applicationDirPath()).filePath("1min.mzML");
+    for (const QString &file : {fixture, synthetic.fileName()}) {
+        QVERIFY(QFileInfo::exists(file));
+        QThreadPool::globalInstance()->setMaxThreadCount(1);
+        MsReaderMzMLMapped baseline;
+        QCOMPARE(baseline.openFile(file), Error::eNoError);
+        const auto expectedInfo = baseline.getMsScanInfos();
+        const auto expectedPoints = baseline.getScanPoints();
+        QVERIFY(!expectedInfo.isEmpty());
+        if (file == synthetic.fileName()) QCOMPARE(expectedInfo.size(), 7);
+        QMap<ScanNumber, MsScanInfo> expectedLazyInfo;
+        for (int workers : {1, 2, 3, 7, 64}) {
+            QThreadPool::globalInstance()->setMaxThreadCount(workers);
+            if (file == synthetic.fileName()) {
+                const auto ranges = MzMLChunkSizing::ranges(xml.constData(), xml.size());
+                QVERIFY(ranges.size() <= workers);
+                size_t position = 0;
+                for (const auto &range : ranges) {
+                    QCOMPARE(range.first, position);
+                    QVERIFY(range.second > range.first);
+                    if (range.first != 0)
+                        QVERIFY(xml.mid(range.first, 10).startsWith("<spectrum "));
+                    position = range.second;
+                }
+                QCOMPARE(position, size_t(xml.size()));
+                QThreadPool::globalInstance()->setMaxThreadCount(workers + 1);
+                QThreadPool::globalInstance()->setMaxThreadCount(workers);
+                QCOMPARE(MzMLChunkSizing::ranges(xml.constData(), xml.size()), ranges);
+            }
+            MsReaderMzMLMapped mapped;
+            MsReaderMzMLLazyLoad lazy;
+            QCOMPARE(mapped.openFile(file), Error::eNoError);
+            QCOMPARE(lazy.openFile(file), Error::eNoError);
+            QCOMPARE(mapped.getScanPoints(), expectedPoints);
+            QCOMPARE(mapped.getMsScanInfos().keys(), expectedInfo.keys());
+            auto lazyInfo = lazy.getMsScanInfos();
+            if (workers == 1) expectedLazyInfo = lazyInfo;
+            QCOMPARE(lazyInfo.keys(), expectedInfo.keys());
+            QVector<MsScanInfo *> pointers;
+            for (auto it = lazyInfo.begin(); it != lazyInfo.end(); ++it) {
+                QCOMPARE(it->scanTime, expectedInfo[it.key()].scanTime);
+                QCOMPARE(it->msLevel, expectedInfo[it.key()].msLevel);
+                const auto mappedInfo = mapped.getMsScanInfos().value(it.key());
+                QCOMPARE(mappedInfo.scanTime, it->scanTime);
+                QCOMPARE(mappedInfo.msLevel, it->msLevel);
+                QCOMPARE(it->scanOffsetStart, expectedLazyInfo[it.key()].scanOffsetStart);
+                QCOMPARE(it->scanOffsetEnd, expectedLazyInfo[it.key()].scanOffsetEnd);
+                QVERIFY(it->scanOffsetStart >= 0);
+                QVERIFY(it->scanOffsetEnd > it->scanOffsetStart);
+                pointers.push_back(&it.value());
+            }
+            QMap<ScanNumber, ScanPoints> lazyPoints;
+            QCOMPARE(lazy.extractScanPoints(pointers, &lazyPoints), Error::eNoError);
+            QCOMPARE(lazyPoints, expectedPoints);
+        }
+    }
+}
+
+QTEST_GUILESS_MAIN(MzMLChunkSizingTests)
+#include "MzMLChunkSizingTests.moc"

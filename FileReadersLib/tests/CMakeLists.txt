@@ -24,6 +24,7 @@ SET(TEST_CLASSES
         MsReaderBaseTests
         MsReaderMZMLTests
         MsReaderMZMLLazyLoadTests
+        MzMLChunkSizingTests
         MsReaderMZMLMappedTests
         MsReaderParquetTests
         MsReaderPointerAccTests

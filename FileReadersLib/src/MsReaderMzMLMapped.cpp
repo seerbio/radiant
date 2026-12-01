@@ -3,6 +3,7 @@
 
 #include "ErrorUtils.h"
 #include "ParallelUtils.h"
+#include "MzMLChunkSizing.h"
 #include "SqlUtils.h"
 
 #include <QCoreApplication>
@@ -144,28 +145,8 @@ namespace {
         QVector<FileChunk> fileChunks;
 
         const auto* data = reinterpret_cast<const char*>(ucharData);
-        const int numChunks = ParallelUtils::numberOfAvailableSystemProcessors();
-
-        const size_t overlapSize = 1024 * 500; // 500 KB overlap
-        const size_t chunkSize = fileSize / numChunks;
-
-        for (int i = 0; i < numChunks; ++i) {
-            size_t start = i * chunkSize;
-            size_t end = (i == numChunks - 1) ? fileSize : (i + 1) * chunkSize + overlapSize;
-            end = std::min(end, static_cast<size_t>(fileSize));
-
-            if (i != 0) {
-                while (start > 0 && data[start] != '>' && data[start - 1] != '<') {
-                    --start;
-                }
-            }
-            if (i != numChunks - 1) {
-                while (end < fileSize && data[end] != '>' && data[end - 1] != '<') {
-                    ++end;
-                }
-            }
-
-            fileChunks.append({data, start, end, overlapSize});
+        for (const auto &range : MzMLChunkSizing::ranges(data, static_cast<size_t>(fileSize))) {
+            fileChunks.append({data, range.first, range.second, 0});
         }
 
         return fileChunks;
