@@ -547,6 +547,8 @@ Err MsReaderBase::printFileInfo() {
 
         for (const MsScanInfo &msScanInfo : ms1Scans) {
             const ScanPoints &scanPoints = m_scanPoints.value(msScanInfo.scanNumber);
+            // Lazy readers have scan metadata before they materialize points.
+            if (scanPoints.isEmpty()) continue;
             m_mzMs1Min = std::min(m_mzMs1Min, scanPoints.front().x());
             m_mzMs1Max = std::max(m_mzMs1Max, scanPoints.back().x());
         }
@@ -556,13 +558,15 @@ Err MsReaderBase::printFileInfo() {
 
         for (const MsScanInfo &msScanInfo : ms2Scans) {
             const ScanPoints &scanPoints = m_scanPoints.value(msScanInfo.scanNumber);
+            if (scanPoints.isEmpty()) continue;
             m_mzMs2Min = std::min(m_mzMs1Min, scanPoints.front().x());
             m_mzMs2Max = std::max(m_mzMs2Max, scanPoints.back().x());
         }
     }
 
     const QVector<MsScanInfo> uniqueTandemScanInfos = getUniqueTandemMsScanInfos();
-    const int meanFrameScanCount = static_cast<int>(std::round(static_cast<float>(ms2ScanSize) / uniqueTandemScanInfos.size()));
+    const int meanFrameScanCount = uniqueTandemScanInfos.isEmpty() ? 0
+        : static_cast<int>(std::round(static_cast<float>(ms2ScanSize) / uniqueTandemScanInfos.size()));
 
     qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MsData FilePath" << m_filePath;
     qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MS1 Scan Range" << m_mzMs1Min << "-" << m_mzMs1Max;
