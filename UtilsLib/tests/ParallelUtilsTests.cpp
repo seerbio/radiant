@@ -15,6 +15,8 @@ public:
     ~ParallelUtilsTests() override = default;
 
 private Q_SLOTS:
+    void configuredChunking_data();
+    void configuredChunking();
     void trancheVectorForParallelizationTest();
     void trancheVectorForParallelizationInOrderTest();
     static void trancheMapValueVectorsByKeyForParallelization();
@@ -30,6 +32,52 @@ private:
     const QVector<int> m_testData2 = {1,2,3,4,5,6,7,8,9,10,11};
 
 };
+
+void ParallelUtilsTests::configuredChunking_data() {
+    QTest::addColumn<int>("items");
+    QTest::addColumn<int>("workers");
+    for (int items : {1, 3, 8, 17, 100}) {
+        for (int workers : {1, 2, 6, 128}) {
+            QTest::newRow(qPrintable(QString("%1-items-%2-workers").arg(items).arg(workers)))
+                << items << workers;
+        }
+    }
+}
+
+void ParallelUtilsTests::configuredChunking() {
+    QFETCH(int, items);
+    QFETCH(int, workers);
+    struct RestorePool {
+        int previous = QThreadPool::globalInstance()->maxThreadCount();
+        ~RestorePool() { QThreadPool::globalInstance()->setMaxThreadCount(previous); }
+    } restore;
+    QVector<int> input;
+    for (int i = 0; i < items; ++i) input.push_back(i);
+    QVector<QVector<int>> ordered, interleaved;
+    QThreadPool::globalInstance()->setMaxThreadCount(workers);
+    const int count = std::min(items, ParallelUtils::globalThreadPoolThreadCount());
+    QCOMPARE(count, std::min(items, workers));
+    QCOMPARE(ParallelUtils::trancheVectorForParallelization(input, count, &interleaved), Error::eNoError);
+    QCOMPARE(ParallelUtils::trancheVectorForParallelizationInOrder(input, count, 0, &ordered), Error::eNoError);
+    QVector<int> flattened;
+    for (const auto &chunk : ordered) {
+        QVERIFY(!chunk.isEmpty());
+        flattened += chunk;
+    }
+    QCOMPARE(flattened, input);
+    for (int chunk = 0; chunk < interleaved.size(); ++chunk) {
+        QVERIFY(!interleaved[chunk].isEmpty());
+        for (int i = 0; i < interleaved[chunk].size(); ++i)
+            QCOMPARE(interleaved[chunk][i], chunk + i * count);
+    }
+    // Partitioning must depend on the current budget, with no cached sizing.
+    QThreadPool::globalInstance()->setMaxThreadCount(workers + 1);
+    QThreadPool::globalInstance()->setMaxThreadCount(workers);
+    QVector<QVector<int>> repeated;
+    QCOMPARE(ParallelUtils::trancheVectorForParallelizationInOrder(
+        input, std::min(items, ParallelUtils::globalThreadPoolThreadCount()), 0, &repeated), Error::eNoError);
+    QCOMPARE(repeated, ordered);
+}
 
 void ParallelUtilsTests::trancheVectorForParallelizationTest() {
     ERR_INIT

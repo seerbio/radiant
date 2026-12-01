@@ -84,7 +84,9 @@ namespace {
         QMap<QString, QVector<QVariant>> mapsAsColumns;
 
         QVector<QVector<QSharedPointer<ParquetReaderInputBase>>> rowsToWriteTranched;
-        ParallelUtils::trancheVectorForParallelizationInOrder(rowsToWrite, 8, 0, &rowsToWriteTranched);
+        // Retain the existing eight-way target ceiling for column conversion.
+        const int chunkCount = std::min(8, ParallelUtils::globalThreadPoolThreadCount());
+        ParallelUtils::trancheVectorForParallelizationInOrder(rowsToWrite, chunkCount, 0, &rowsToWriteTranched);
 
         QFuture<QMap<QString, QVector<QVariant>>> futures = QtConcurrent::mapped(
             rowsToWriteTranched,
