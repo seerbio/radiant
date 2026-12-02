@@ -73,13 +73,15 @@ void MzMLChunkSizingTests::supportedBoundaryPrefix() {
 }
 
 void MzMLChunkSizingTests::fileSizeCap() {
-    const int previous = QThreadPool::globalInstance()->maxThreadCount();
+    struct RestorePool {
+        int previous = QThreadPool::globalInstance()->maxThreadCount();
+        ~RestorePool() { QThreadPool::globalInstance()->setMaxThreadCount(previous); }
+    } restore;
     QThreadPool::globalInstance()->setMaxThreadCount(7);
     QCOMPARE(MzMLChunkSizing::chunkCount(1), 1);
     QCOMPARE(MzMLChunkSizing::chunkCount(MzMLChunkSizing::minimumChunkBytes - 1), 1);
     QCOMPARE(MzMLChunkSizing::chunkCount(3 * MzMLChunkSizing::minimumChunkBytes), 3);
     QCOMPARE(MzMLChunkSizing::chunkCount(100 * MzMLChunkSizing::minimumChunkBytes), 7);
-    QThreadPool::globalInstance()->setMaxThreadCount(previous);
 }
 
 void MzMLChunkSizingTests::readerResults() {
