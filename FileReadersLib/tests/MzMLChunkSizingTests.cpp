@@ -3,6 +3,8 @@
 #include "MsReaderMzMLLazyLoad.h"
 
 #include <QtTest>
+#include <QDir>
+#include <QFileInfo>
 #include <QTemporaryFile>
 
 class MzMLChunkSizingTests : public QObject {
