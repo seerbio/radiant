@@ -9,8 +9,29 @@ class MzMLChunkSizingTests : public QObject {
     Q_OBJECT
 private slots:
     void fileSizeCap();
+    void supportedBoundaryPrefix();
     void readerResults();
 };
+
+void MzMLChunkSizingTests::supportedBoundaryPrefix() {
+    struct RestorePool {
+        int previous = QThreadPool::globalInstance()->maxThreadCount();
+        ~RestorePool() { QThreadPool::globalInstance()->setMaxThreadCount(previous); }
+    } restore;
+    QThreadPool::globalInstance()->setMaxThreadCount(2);
+    QByteArray xml(4 * MzMLChunkSizing::minimumChunkBytes, 'x');
+    const int midpoint = xml.size() / 2;
+    const QByteArray unsupported = "<spectrum\tindex=\"0\">\n<spectrum\nindex=\"1\">\n<spectrumList>\n";
+    xml.replace(midpoint, unsupported.size(), unsupported);
+    const int supportedStart = midpoint + unsupported.size();
+    const QByteArray supported = "<spectrum index=\"2\">";
+    xml.replace(supportedStart, supported.size(), supported);
+    const auto ranges = MzMLChunkSizing::ranges(xml.constData(), xml.size());
+    QCOMPARE(ranges.size(), 2);
+    QCOMPARE(ranges[0].second, size_t(supportedStart));
+    QCOMPARE(ranges[1].first, size_t(supportedStart));
+    QCOMPARE(ranges[1].second, size_t(xml.size()));
+}
 
 void MzMLChunkSizingTests::fileSizeCap() {
     const int previous = QThreadPool::globalInstance()->maxThreadCount();

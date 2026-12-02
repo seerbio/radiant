@@ -20,21 +20,14 @@ inline QVector<QPair<size_t, size_t>> ranges(const char *data, size_t fileSize) 
     const int count = chunkCount(static_cast<qint64>(fileSize));
     const size_t nominalSize = fileSize / count;
     size_t start = 0;
-    // These readers recognize unprefixed mzML spectrum tags. Match the tag
-    // name and XML whitespace, excluding spectrumList and closing tags.
-    constexpr char marker[] = "<spectrum";
+    // Match the same literal prefix as both line-oriented readers. Supporting
+    // tabs or multiline opening tags requires a separate parser change.
+    constexpr char marker[] = "<spectrum ";
     for (int i = 1; i < count; ++i) {
         const size_t nominal = i * nominalSize;
         if (nominal <= start) continue;
-        const char *boundary = data + nominal;
-        for (;;) {
-            boundary = std::search(boundary, data + fileSize, marker, marker + sizeof(marker) - 1);
-            if (boundary == data + fileSize) break;
-            const size_t afterTag = static_cast<size_t>(boundary - data) + sizeof(marker) - 1;
-            if (afterTag < fileSize && (data[afterTag] == ' ' || data[afterTag] == '\t'
-                || data[afterTag] == '\r' || data[afterTag] == '\n')) break;
-            ++boundary;
-        }
+        const char *boundary = std::search(data + nominal, data + fileSize,
+                                          marker, marker + sizeof(marker) - 1);
         const size_t end = static_cast<size_t>(boundary - data);
         if (end == fileSize) break;
         result.push_back({start, end});
