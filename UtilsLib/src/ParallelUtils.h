@@ -11,6 +11,8 @@
 #include <QtConcurrent/QtConcurrent>
 #include <QSysInfo>
 #include <QVector>
+#include <QThreadPool>
+#include <algorithm>
 
 #include <fstream>
 #include <string>
@@ -67,6 +69,12 @@ public:
     */
     static int numberOfAvailableSystemProcessors() {
         return QThread::idealThreadCount();
+    }
+
+    // Use for chunk sizing of QtConcurrent work on the global pool. RadiantDIA
+    // configures this pool before loading libraries or processing input files.
+    static int globalThreadPoolThreadCount() {
+        return std::max(1, QThreadPool::globalInstance()->maxThreadCount());
     }
 
     static void printSystemDetails() {

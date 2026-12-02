@@ -10,6 +10,7 @@
 #include <QCoreApplication>
 #include <QDirIterator>
 #include <QElapsedTimer>
+#include <QThreadPool>
 
 #include "FragLibReader.h"
 #include "PythiaDIAFFWorkflowAlgos/MsCalibratomaticSettertron.h"
@@ -553,6 +554,9 @@ int main(int argc, char *argv[]) {
         qDebug() << "Error reading pythia parameters";
         return 1;
     }
+
+    // Shared readers and algorithms size their chunks from this pool.
+    QThreadPool::globalInstance()->setMaxThreadCount(pythiaParameters.threadCount);
 
     ///// OVERRIDES ////////////////////////////////////////
     pythiaParameters.calibrationTrainingVolume = 10000000;

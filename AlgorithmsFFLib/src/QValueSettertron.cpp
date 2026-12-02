@@ -283,7 +283,7 @@ namespace {
         QVector<QVector<QPair<CandidateScoresTarget*, CandidateScoresDecoy*>>> targetDecoyCandidateScorePairsPntrsTranches;
         e = ParallelUtils::trancheVectorForParallelization(
             *targetDecoyCandidateScorePairsPntrs,
-            std::min(ParallelUtils::numberOfAvailableSystemProcessors(), targetDecoyCandidateScorePairsPntrs->size()),
+            std::min(ParallelUtils::globalThreadPoolThreadCount(), targetDecoyCandidateScorePairsPntrs->size()),
             &targetDecoyCandidateScorePairsPntrsTranches
             );
 

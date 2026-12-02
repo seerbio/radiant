@@ -117,6 +117,7 @@ SET(HEADER_FILES
         src/MsReaderTimsreader.h
         src/ParquetReader.h
         src/PythiaParameterReader.h
+        src/MzMLChunkSizing.h
         src/SpecLibReader.h
         src/TimsreaderRunCatalog.h
         src/toml.hpp

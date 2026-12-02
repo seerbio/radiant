@@ -21,8 +21,6 @@ int main(int argc, char *argv[]) {
 
     ERR_INIT
 
-//    QThreadPool::globalInstance()->setMaxThreadCount(8); //TODO make this settable.
-
     QElapsedTimer et;
     et.start();
 
@@ -54,6 +52,10 @@ int main(int argc, char *argv[]) {
         qDebug() << "Error reading pythia parameters";
         return 1;
     }
+
+    // QtConcurrent map/mapped calls throughout the workflow (including library
+    // loading) share this pool. Limit workers independently of chunk sizing.
+    QThreadPool::globalInstance()->setMaxThreadCount(pythiaParameters.threadCount);
 
     PythiaDIAFFWorkflow pythiaDiaFFWorkflow;
     e = pythiaDiaFFWorkflow.init(

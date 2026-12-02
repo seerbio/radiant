@@ -810,13 +810,6 @@ Err PythiaDIAFFWorkflowSharedMethods::buildDiaTargetFrames(
 
 #define RUN_PARALLEL_DIATARGETFRAMES
 #ifdef RUN_PARALLEL_DIATARGETFRAMES
-QVector<QVector<MsScanInfo>> msScanInfosesTranced;
-    e = ParallelUtils::trancheVectorForParallelization(
-        uniqueMsScanInfos,
-        ParallelUtils::numberOfAvailableSystemProcessors(),
-        &msScanInfosesTranced
-        );
-
     const auto trainingLogicBinder = std::bind(
         buildDiaTargetFramesLoadLogic,
         std::placeholders::_1,

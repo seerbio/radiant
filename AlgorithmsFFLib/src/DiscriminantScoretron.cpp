@@ -481,7 +481,7 @@ Err DiscriminantScoretron::convertScoreCandidatesToFeaturesArrays(
     QVector<QVector<QPair<CandidateScoresTarget*, CandidateScoresDecoy*>>> candidateScoresTargetVsDecoyTranched;
     e = ParallelUtils::trancheVectorForParallelizationInOrder(
         candidateScoresTargetVsDecoy,
-        ParallelUtils::numberOfAvailableSystemProcessors(),
+        std::min(candidateScoresTargetVsDecoy.size(), ParallelUtils::globalThreadPoolThreadCount()),
         0,
         &candidateScoresTargetVsDecoyTranched
         ); ree;
