@@ -537,6 +537,11 @@ Err MsReaderBase::printFileInfo() {
 
     ERR_INIT
 
+    // Recompute only from points that are currently materialized. Unknown
+    // ranges retain their sentinel internally and are reported as unavailable.
+    m_mzMs1Min = m_mzMs2Min = std::numeric_limits<float>::max();
+    m_mzMs1Max = m_mzMs2Max = -1.0f;
+
     int ms1ScanSize = -1;
     int ms2ScanSize = -1;
     int msLevel = 1;
@@ -559,7 +564,7 @@ Err MsReaderBase::printFileInfo() {
         for (const MsScanInfo &msScanInfo : ms2Scans) {
             const ScanPoints &scanPoints = m_scanPoints.value(msScanInfo.scanNumber);
             if (scanPoints.isEmpty()) continue;
-            m_mzMs2Min = std::min(m_mzMs1Min, scanPoints.front().x());
+            m_mzMs2Min = std::min(m_mzMs2Min, scanPoints.front().x());
             m_mzMs2Max = std::max(m_mzMs2Max, scanPoints.back().x());
         }
     }
@@ -569,9 +574,17 @@ Err MsReaderBase::printFileInfo() {
         : static_cast<int>(std::round(static_cast<float>(ms2ScanSize) / uniqueTandemScanInfos.size()));
 
     qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MsData FilePath" << m_filePath;
-    qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MS1 Scan Range" << m_mzMs1Min << "-" << m_mzMs1Max;
+    if (m_mzMs1Min <= m_mzMs1Max) {
+        qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MS1 Scan Range" << m_mzMs1Min << "-" << m_mzMs1Max;
+    } else {
+        qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MS1 Scan Range unavailable (no materialized points)";
+    }
     qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MS1 Scan Count" << ms1ScanSize;
-    qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MS2 Scan Range" << m_mzMs2Min << "-" << m_mzMs2Max;
+    if (m_mzMs2Min <= m_mzMs2Max) {
+        qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MS2 Scan Range" << m_mzMs2Min << "-" << m_mzMs2Max;
+    } else {
+        qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MS2 Scan Range unavailable (no materialized points)";
+    }
     qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MS2 Scan Count" << ms2ScanSize;
     qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MS2 Target Window Count" << uniqueTandemScanInfos.size();
     qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MS2 Target Window Mean Scan Count" << meanFrameScanCount;

@@ -5,6 +5,7 @@
 #include <QtTest>
 #include <QDir>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QTemporaryFile>
 
 class MzMLChunkSizingTests : public QObject {
@@ -12,8 +13,44 @@ class MzMLChunkSizingTests : public QObject {
 private slots:
     void fileSizeCap();
     void supportedBoundaryPrefix();
+    void unavailableRanges();
     void readerResults();
 };
+
+void MzMLChunkSizingTests::unavailableRanges() {
+    MsReaderBase reader;
+    QMap<ScanNumber, MsScanInfo> infos;
+    for (int scan = 1; scan <= 3; ++scan) {
+        MsScanInfo info;
+        info.scanNumber = scan;
+        info.msLevel = scan == 1 ? 1 : 2;
+        info.scanTime = scan;
+        infos.insert(scan, info);
+    }
+    reader.setMsScanInfo(infos);
+    const auto expectUnavailable = []() {
+        QTest::ignoreMessage(QtDebugMsg, QRegularExpression(".*MS1 Scan Range unavailable.*"));
+        QTest::ignoreMessage(QtDebugMsg, QRegularExpression(".*MS2 Scan Range unavailable.*"));
+    };
+    expectUnavailable();
+    QCOMPARE(reader.printFileInfo(), Error::eNoError);
+    QVERIFY(reader.mzMs2Min() > reader.mzMs2Max());
+
+    QMap<ScanNumber, ScanPoints> points;
+    points.insert(1, {{1000.0f, 1.0f}, {1100.0f, 1.0f}});
+    points.insert(2, {{10.0f, 1.0f}, {20.0f, 1.0f}});
+    points.insert(3, {{30.0f, 1.0f}, {40.0f, 1.0f}});
+    QCOMPARE(reader.setScanPoints(points), Error::eNoError);
+    QCOMPARE(reader.printFileInfo(), Error::eNoError);
+    QCOMPARE(reader.mzMs2Min(), 10.0f);
+    QCOMPARE(reader.mzMs2Max(), 40.0f);
+
+    for (auto &scanPoints : points) scanPoints.clear();
+    QCOMPARE(reader.setScanPoints(points), Error::eNoError);
+    expectUnavailable();
+    QCOMPARE(reader.printFileInfo(), Error::eNoError);
+    QVERIFY(reader.mzMs2Min() > reader.mzMs2Max());
+}
 
 void MzMLChunkSizingTests::supportedBoundaryPrefix() {
     struct RestorePool {
