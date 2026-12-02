@@ -71,7 +71,16 @@ void ParallelUtilsTests::configuredChunking() {
             QCOMPARE(interleaved[chunk][i], chunk + i * count);
     }
     // Partitioning must depend on the current budget, with no cached sizing.
-    QThreadPool::globalInstance()->setMaxThreadCount(workers + 1);
+    const int changedWorkers = workers == 1 ? 2 : 1;
+    QThreadPool::globalInstance()->setMaxThreadCount(changedWorkers);
+    QCOMPARE(ParallelUtils::globalThreadPoolThreadCount(), changedWorkers);
+    QVector<QVector<int>> changed, expectedChanged;
+    QCOMPARE(ParallelUtils::trancheVectorForParallelizationInOrder(
+        input, std::min(items, ParallelUtils::globalThreadPoolThreadCount()), 0, &changed), Error::eNoError);
+    QCOMPARE(ParallelUtils::trancheVectorForParallelizationInOrder(
+        input, std::min(items, changedWorkers), 0, &expectedChanged), Error::eNoError);
+    QCOMPARE(changed, expectedChanged);
+    if (items > 1) QVERIFY(changed != ordered);
     QThreadPool::globalInstance()->setMaxThreadCount(workers);
     QVector<QVector<int>> repeated;
     QCOMPARE(ParallelUtils::trancheVectorForParallelizationInOrder(
