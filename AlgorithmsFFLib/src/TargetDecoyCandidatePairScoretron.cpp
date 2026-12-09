@@ -784,7 +784,6 @@ namespace {
         const bool useIonMobilityFilter = msScanInfo.ionMobilityDriftTime > 0.0f;
 
         QVector<TargetDecoyCandidatePair*> filteredCandidates;
-        filteredCandidates.reserve(allCandidates.size());
 
         for (TargetDecoyCandidatePair *candidate : allCandidates) {
             if (candidate == nullptr) {
