@@ -806,6 +806,21 @@ namespace {
         return filteredCandidates;
     }
 
+    struct FilterCandidatesForMsScanInfoFunctor {
+        typedef QVector<TargetDecoyCandidatePair*> result_type;
+
+        const QVector<TargetDecoyCandidatePair*> *allCandidates;
+        const PythiaParameters *pythiaParameters;
+
+        QVector<TargetDecoyCandidatePair*> operator()(const MsScanInfo &msScanInfo) const {
+            return filterCandidatesForMsScanInfo(
+                *allCandidates,
+                msScanInfo,
+                *pythiaParameters
+                );
+        }
+    };
+
     QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> parallelScoreLogic(
             const QVector<TargetDecoyPairParallelInput> &inputs
             ) {
@@ -1373,12 +1388,19 @@ Err TargetDecoyCandidatePairScoretron2::buildParallelInput(
     QVector<int> candidateCounts;
     candidateCounts.reserve(msScanInfos.size());
 
-    for (const MsScanInfo &msi : msScanInfos) {
-        QVector<TargetDecoyCandidatePair*> filteredCandidates = filterCandidatesForMsScanInfo(
-            *targetDecoyCandidateAllPntrs,
-            msi,
-            m_pythiaParameters
-            );
+    const FilterCandidatesForMsScanInfoFunctor filterCandidatesForMsScanInfoFunctor {
+        targetDecoyCandidateAllPntrs,
+        &m_pythiaParameters
+    };
+    QFuture<QVector<TargetDecoyCandidatePair*>> filteredCandidatesFuture = QtConcurrent::mapped(
+        msScanInfos,
+        filterCandidatesForMsScanInfoFunctor
+        );
+    filteredCandidatesFuture.waitForFinished();
+
+    for (int scanInfoIndex = 0; scanInfoIndex < msScanInfos.size(); ++scanInfoIndex) {
+        const QVector<TargetDecoyCandidatePair*> filteredCandidates
+            = filteredCandidatesFuture.resultAt(scanInfoIndex);
         candidateCounts.push_back(filteredCandidates.size());
         filteredCandidatesByScanInfo.push_back(filteredCandidates);
     }
