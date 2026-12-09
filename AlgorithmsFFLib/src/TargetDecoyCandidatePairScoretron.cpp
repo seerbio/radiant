@@ -662,7 +662,6 @@ namespace {
         const bool needsMs2IonMobilityIndex = readerHasIonMobility(pi.msReaderPointerAcc)
             && containsMs2IonMobilityFeature(pi.features);
         const bool needsOwnedScanPoints = context->msFrameMzTarget == nullptr
-            || context->turboXicMS2 == nullptr
             || needsMs2IonMobilityIndex;
 
         if (needsOwnedScanPoints) {
