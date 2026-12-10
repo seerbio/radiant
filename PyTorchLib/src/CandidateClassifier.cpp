@@ -350,6 +350,9 @@ bool CandidateClassifier::Private::trainCandidateClassifierFlat(
     torch::Tensor batchYBuf = shuffleEachEpoch
         ? torch::empty({batchSize, 1}, torch::kFloat)
         : torch::Tensor();
+    float *pxBuf = shuffleEachEpoch ? batchXBuf.data_ptr<float>() : nullptr;
+    float *pyBuf = shuffleEachEpoch ? batchYBuf.data_ptr<float>() : nullptr;
+    auto params = m_net->parameters();
 
     for (int epoch = 0; epoch < epochsMax; ++epoch) {
 
@@ -380,13 +383,18 @@ bool CandidateClassifier::Private::trainCandidateClassifierFlat(
             torch::Tensor batchX;
             torch::Tensor batchY;
             if (shuffleEachEpoch) {
-                const torch::Tensor batchIdx = indices.slice(0, i, endIdx);
                 if (curBatch == batchSize) {
-                    torch::index_select_out(batchXBuf, X, 0, batchIdx);
-                    torch::index_select_out(batchYBuf, y, 0, batchIdx);
+                    const size_t rowBytes = static_cast<size_t>(input_size) * sizeof(float);
+                    const int64_t *ordPtr = epochOrder.data() + i;
+                    for (int64_t r = 0; r < batchSize; ++r) {
+                        const int64_t idx = ordPtr[r];
+                        std::memcpy(pxBuf + r * input_size, xFlat + idx * input_size, rowBytes);
+                        pyBuf[r] = yFlat[idx];
+                    }
                     batchX = batchXBuf;
                     batchY = batchYBuf;
                 } else {
+                    const torch::Tensor batchIdx = indices.slice(0, i, endIdx);
                     batchX = X.index_select(0, batchIdx);
                     batchY = y.index_select(0, batchIdx);
                 }
@@ -413,7 +421,11 @@ bool CandidateClassifier::Private::trainCandidateClassifierFlat(
                 batchLossSum += loss.item<float>();
             }
 
-            optimizer.zero_grad();
+            for (auto &p : params) {
+                if (p.grad().defined()) {
+                    p.mutable_grad().zero_();
+                }
+            }
             loss.backward();
             optimizer.step();
         }

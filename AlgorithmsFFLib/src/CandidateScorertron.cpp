@@ -1485,15 +1485,16 @@ namespace {
             *usedLibraryIonMobilityFilteredMs2 = false;
         }
 
-        xicPointsVec100->reserve(ms2Ions.size());
-        xicPointsVec100Shadows->reserve(ms2Ions.size());
-        xicPointsVec45->reserve(ms2Ions.size());
+        const int nIons = ms2Ions.size();
+        xicPointsVec100->resize(nIons);
+        xicPointsVec100Shadows->resize(nIons);
+        xicPointsVec45->resize(nIons);
 
-        for (int i = 0; i < ms2Ions.size(); i++) {
+        for (int i = 0; i < nIons; i++) {
 
             const MS2Ion &ms2Ion = ms2Ions.at(i);
 
-            XICPoints xicPoints;
+            XICPoints &xicPoints = (*xicPointsVec100)[i];
             if (frameIndexPredictedMax > 0) {
                 e = xicPeakManager->getXIC(ms2Ion.mz, frameIndexPredictedMin,
                                            frameIndexPredictedMax, &xicPoints); ree;
@@ -1502,13 +1503,10 @@ namespace {
             }
 
             if (xicPoints.empty()) {
-                xicPointsVec100->push_back({});
-                xicPointsVec45->push_back({});
-                xicPointsVec100Shadows->push_back({});
                 continue;
             }
 
-            XICPoints xicPointsShadows;
+            XICPoints &xicPointsShadows = (*xicPointsVec100Shadows)[i];
             const float isotopeDistanceThomsons = S_GLOBAL_SETTINGS.ISO_DIFF / ms2Ion.charge;
             if (frameIndexPredictedMax > 0) {
                 e = xicPeakManager->getXIC(ms2Ion.mz - isotopeDistanceThomsons,
@@ -1517,22 +1515,17 @@ namespace {
                 e = xicPeakManager->getXIC(ms2Ion.mz - isotopeDistanceThomsons,
                                            &xicPointsShadows); ree;
             }
-            if (xicPointsShadows.empty()) {
-                xicPointsVec100Shadows->push_back({});
+
+            const float tightTol = MathUtils::calculatePPM(ms2Ion.mz, ppmTol * S_GLOBAL_SETTINGS.TIGHT_1_FRACTION);
+            const float tightMin = ms2Ion.mz - tightTol;
+            const float tightMax = ms2Ion.mz + tightTol;
+            XICPoints &xp45 = (*xicPointsVec45)[i];
+            xp45.reserve(xicPoints.size());
+            for (const XICPoint &pt : xicPoints) {
+                if (tightMin < pt.mz && pt.mz < tightMax) {
+                    xp45.push_back(pt);
+                }
             }
-            else {
-                xicPointsVec100Shadows->push_back(std::move(xicPointsShadows));
-            }
-
-            xicPointsVec100->push_back(xicPoints);
-
-            filterXICPointsByAccuracyPPM(
-                ms2Ion.mz,
-                ppmTol * S_GLOBAL_SETTINGS.TIGHT_1_FRACTION,
-                &xicPoints
-                );
-            xicPointsVec45->push_back(std::move(xicPoints));
-
         }
 
         ERR_RETURN
@@ -2090,10 +2083,15 @@ namespace {
         	}
         }
 
-    	*bestAnchorRowIndex = MathUtils::closest(
-    		EigenUtils::convertEigenVectorToQVector(integrationVecSeg),
-    		integrationVecSeg.maxCoeff()
-    		);
+        const float segMax = integrationVecSeg.maxCoeff();
+        const float *segPtr = integrationVecSeg.data();
+        const float *segBest = std::min_element(
+            segPtr,
+            segPtr + integrationVecSeg.size(),
+            [segMax](float a, float b) {
+                return std::abs(a - segMax) <= std::abs(b - segMax);
+            });
+        *bestAnchorRowIndex = static_cast<int>(segBest - segPtr);
 
         ERR_RETURN
     }
@@ -2360,44 +2358,32 @@ namespace {
     		); ree;
 
         Eigen::VectorX<float> cosineSimsByRow;
-         e = EigenUtils::rowWiseCosineSimilarOfMatrices(
-             matBlockTrimmedIntensityResized,
-             intensitiesTheoMat,
-             &cosineSimsByRow
-             ); ree;
+        e = EigenUtils::rowWiseCosineSimilarOfMatrices(
+            matBlockTrimmedIntensityResized,
+            intensitiesTheoMat,
+            &cosineSimsByRow
+            ); ree;
 
-        Eigen::MatrixX<float> matSummed = bestCorrelationResult.matBlockTrimmedIntensity;
-        for (int row = 0; row < matSummed.rows(); row++) {
-            Eigen::VectorX<float> r = matSummed.row(row).array() / std::max(matSummed.row(row).sum(), 0.001f);
-            matSummed.row(row) = r;
-        }
+        const int anchorRow = bestCorrelationResult.bestAnchorRowIndex;
+        const Eigen::VectorX<float> obsRowNorm
+            = bestCorrelationResult.matBlockTrimmedIntensity.row(anchorRow).array()
+            / std::max(bestCorrelationResult.matBlockTrimmedIntensity.row(anchorRow).sum(), 0.001f);
+        const Eigen::VectorX<float> theoRowNorm
+            = intensitiesTheoMat.row(anchorRow).array()
+            / std::max(intensitiesTheoMat.row(anchorRow).sum(), 0.001f);
 
-        for (int row = 0; row < intensitiesTheoMat.rows(); row++) {
-            Eigen::VectorX<float> r = intensitiesTheoMat.row(row).array() / std::max(intensitiesTheoMat.row(row).sum(), 0.001f);
-            intensitiesTheoMat.row(row) = r;
-        }
-
-        Eigen::VectorX<float> klDivByRow(intensitiesTheoMat.rows());
-        klDivByRow.setZero();
-        for (int row = 0; row < intensitiesTheoMat.rows(); row++) {
-            float klDiv;
-            e = EigenUtils::klDivergence(
-                Eigen::VectorX<float>(matSummed.row(row)),
-                Eigen::VectorX<float>(intensitiesTheoMat.row(row)),
-                &klDiv);
-            klDivByRow.coeffRef(row) = klDiv;
-        }
+        float klDivMax = 0.0f;
+        e = EigenUtils::klDivergence(obsRowNorm, theoRowNorm, &klDivMax);
 
         for (int i = 0; i < bestCorrelationResult.peakCorrelations.size(); i++) {
             candidateScores->featuresArray[Features::CosineSimToAnchor1 + i] = bestCorrelationResult.peakCorrelations.at(i);
         }
 
-        const float cosineSimMax = cosineSimsByRow.coeff(bestCorrelationResult.bestAnchorRowIndex);
+        const float cosineSimMax = cosineSimsByRow.coeff(anchorRow);
         candidateScores->featuresArray[CosineSimSpectrum] = cosineSimMax;
         candidateScores->featuresArray[CosineSimSpectrumCubed]
                                                     = static_cast<float>(std::pow(cosineSimMax, 3));
 
-        const float klDivMax = klDivByRow.coeff(bestCorrelationResult.bestAnchorRowIndex);
         candidateScores->featuresArray[KlDivSpectrum] = klDivMax;
         candidateScores->featuresArray[KlDivSpectrumCubeRoot]
                                                     = static_cast<float>(std::pow(cosineSimMax, 1.0f/3.0f));
@@ -2676,75 +2662,58 @@ namespace {
 
         ERR_INIT
 
-        QMap<QChar, int> aminoAcidCounts = {
-            {'A', 0},
-            {'C', 0},
-            {'D', 0},
-            {'E', 0},
-            {'F', 0},
-            {'G', 0},
-            {'H', 0},
-            {'I', 0},
-            {'K', 0},
-            {'L', 0},
-            {'M', 0},
-            {'N', 0},
-            {'P', 0},
-            {'Q', 0},
-            {'R', 0},
-            {'S', 0},
-            {'T', 0},
-            {'V', 0},
-            {'W', 0},
-            {'Y', 0},
-            {'B', 0},
-            {'J', 0},
-            {'O', 0},
-            {'U', 0},
-            {'X', 0},
-            {'Z', 0}
-        };
-
-        const QString peptideString = candidateScores->targetDecoyCandidatePair->peptideString();
-
-        for (const QChar aminoAcid : peptideString) {
-
-            if (!aminoAcidCounts.contains(aminoAcid)) {
-                qDebug() << peptideString << "missing amino acid" << aminoAcid;
+        int counts[26] = {0};
+        const QString &pepWithMods = candidateScores->targetDecoyCandidatePair->peptideStringWithMods();
+        const QChar *u = pepWithMods.unicode();
+        const int n = pepWithMods.size();
+        bool unimodOn = false;
+        for (int i = 0; i < n; ++i) {
+            const ushort ch = u[i].unicode();
+            if (ch == '(' || ch == '[') {
+                unimodOn = true;
                 continue;
             }
-
-            e = ErrorUtils::isTrue(aminoAcidCounts.contains(aminoAcid)); ree;
-            aminoAcidCounts[aminoAcid]++;
+            if (ch == ')' || ch == ']') {
+                unimodOn = false;
+                continue;
+            }
+            if (unimodOn) {
+                continue;
+            }
+            if (ch >= 'A' && ch <= 'Z') {
+                ++counts[ch - 'A'];
+            } else {
+                qDebug() << pepWithMods << "missing amino acid" << u[i];
+            }
         }
 
-        candidateScores->featuresArray[AminoAcidCountA] = static_cast<float>(aminoAcidCounts['A']);
-        candidateScores->featuresArray[AminoAcidCountC] = static_cast<float>(aminoAcidCounts['C']);
-        candidateScores->featuresArray[AminoAcidCountD] = static_cast<float>(aminoAcidCounts['D']);
-        candidateScores->featuresArray[AminoAcidCountE] = static_cast<float>(aminoAcidCounts['E']);
-        candidateScores->featuresArray[AminoAcidCountF] = static_cast<float>(aminoAcidCounts['F']);
-        candidateScores->featuresArray[AminoAcidCountG] = static_cast<float>(aminoAcidCounts['G']);
-        candidateScores->featuresArray[AminoAcidCountH] = static_cast<float>(aminoAcidCounts['H']);
-        candidateScores->featuresArray[AminoAcidCountI] = static_cast<float>(aminoAcidCounts['I']);
-        candidateScores->featuresArray[AminoAcidCountK] = static_cast<float>(aminoAcidCounts['K']);
-        candidateScores->featuresArray[AminoAcidCountL] = static_cast<float>(aminoAcidCounts['L']);
-        candidateScores->featuresArray[AminoAcidCountM] = static_cast<float>(aminoAcidCounts['M']);
-        candidateScores->featuresArray[AminoAcidCountN] = static_cast<float>(aminoAcidCounts['N']);
-        candidateScores->featuresArray[AminoAcidCountP] = static_cast<float>(aminoAcidCounts['P']);
-        candidateScores->featuresArray[AminoAcidCountQ] = static_cast<float>(aminoAcidCounts['Q']);
-        candidateScores->featuresArray[AminoAcidCountR] = static_cast<float>(aminoAcidCounts['R']);
-        candidateScores->featuresArray[AminoAcidCountS] = static_cast<float>(aminoAcidCounts['S']);
-        candidateScores->featuresArray[AminoAcidCountT] = static_cast<float>(aminoAcidCounts['T']);
-        candidateScores->featuresArray[AminoAcidCountV] = static_cast<float>(aminoAcidCounts['V']);
-        candidateScores->featuresArray[AminoAcidCountW] = static_cast<float>(aminoAcidCounts['W']);
-        candidateScores->featuresArray[AminoAcidCountY] = static_cast<float>(aminoAcidCounts['Y']);
+        candidateScores->featuresArray[AminoAcidCountA] = static_cast<float>(counts['A' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountC] = static_cast<float>(counts['C' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountD] = static_cast<float>(counts['D' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountE] = static_cast<float>(counts['E' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountF] = static_cast<float>(counts['F' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountG] = static_cast<float>(counts['G' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountH] = static_cast<float>(counts['H' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountI] = static_cast<float>(counts['I' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountK] = static_cast<float>(counts['K' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountL] = static_cast<float>(counts['L' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountM] = static_cast<float>(counts['M' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountN] = static_cast<float>(counts['N' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountP] = static_cast<float>(counts['P' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountQ] = static_cast<float>(counts['Q' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountR] = static_cast<float>(counts['R' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountS] = static_cast<float>(counts['S' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountT] = static_cast<float>(counts['T' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountV] = static_cast<float>(counts['V' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountW] = static_cast<float>(counts['W' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountY] = static_cast<float>(counts['Y' - 'A']);
 
-        candidateScores->featuresArray[AminoAcidCountB] = static_cast<float>(aminoAcidCounts['B']);
-        candidateScores->featuresArray[AminoAcidCountJ] = static_cast<float>(aminoAcidCounts['J']);
-        candidateScores->featuresArray[AminoAcidCountO] = static_cast<float>(aminoAcidCounts['O']);
-        candidateScores->featuresArray[AminoAcidCountU] = static_cast<float>(aminoAcidCounts['U']);
-        candidateScores->featuresArray[AminoAcidCountX] = static_cast<float>(aminoAcidCounts['X']);
-        candidateScores->featuresArray[AminoAcidCountZ] = static_cast<float>(aminoAcidCounts['Z']);
+        candidateScores->featuresArray[AminoAcidCountB] = static_cast<float>(counts['B' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountJ] = static_cast<float>(counts['J' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountO] = static_cast<float>(counts['O' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountU] = static_cast<float>(counts['U' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountX] = static_cast<float>(counts['X' - 'A']);
+        candidateScores->featuresArray[AminoAcidCountZ] = static_cast<float>(counts['Z' - 'A']);
 
         ERR_RETURN
     }
