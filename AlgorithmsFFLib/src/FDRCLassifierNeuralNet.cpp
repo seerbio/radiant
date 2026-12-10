@@ -11,7 +11,9 @@
 #include "ParallelUtils.h"
 #include "TargetDecoyCandidatePair.h"
 
+#include <array>
 #include <random>
+#include <vector>
 
 
 FDRCLassifierNeuralNet::FDRCLassifierNeuralNet()
@@ -409,15 +411,68 @@ Err FDRCLassifierNeuralNet::outputFDRResults(
     ERR_INIT
 
     const QVector<double> fdrFractions = {0.5, 0.2, 0.1, 0.05, 0.02, 0.01};
-    for (double fdrThresh : fdrFractions) {
-        int foundAtThreshold;
-        e = FDRCLassifierNeuralNet::countScoreCandidatesByFDR(
-                candidateScores,
-                fdrThresh,
-                &foundAtThreshold
-        ); ree;
-        const int fdrPercent = static_cast<int>(fdrThresh * 100);
-        fdrVsCount->insert(fdrPercent, foundAtThreshold);
+    const int n = candidateScores.size();
+    if (n >= 4096) {
+        const int chunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), n);
+        const int chunkSize = (n + chunks - 1) / chunks;
+        std::vector<std::array<int, 6>> chunkCounts(static_cast<size_t>(chunks));
+        CandidateScores *const *scores = candidateScores.constData();
+        QVector<QFuture<void>> futures;
+        futures.reserve(chunks);
+        for (int c = 0; c < chunks; ++c) {
+            const int start = c * chunkSize;
+            const int end = std::min(n, start + chunkSize);
+            if (start >= end) break;
+            futures.push_back(QtConcurrent::run([scores, &chunkCounts, c, start, end]() {
+                std::array<int, 6> localCounts{};
+                for (int i = start; i < end; ++i) {
+                    const double qValue = scores[i]->qValue;
+                    if (qValue < 0.5) {
+                        ++localCounts[0];
+                        if (qValue < 0.2) {
+                            ++localCounts[1];
+                            if (qValue < 0.1) {
+                                ++localCounts[2];
+                                if (qValue < 0.05) {
+                                    ++localCounts[3];
+                                    if (qValue < 0.02) {
+                                        ++localCounts[4];
+                                        if (qValue < 0.01) {
+                                            ++localCounts[5];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                chunkCounts[static_cast<size_t>(c)] = localCounts;
+            }));
+        }
+        for (auto &future : futures) future.waitForFinished();
+
+        std::array<int, 6> totalCounts{};
+        for (int c = 0; c < chunks; ++c) {
+            for (int i = 0; i < 6; ++i) {
+                totalCounts[static_cast<size_t>(i)] += chunkCounts[static_cast<size_t>(c)][static_cast<size_t>(i)];
+            }
+        }
+        for (int i = 0; i < 6; ++i) {
+            fdrVsCount->insert(
+                static_cast<int>(fdrFractions.at(i) * 100),
+                totalCounts[static_cast<size_t>(i)]);
+        }
+    } else {
+        for (double fdrThresh : fdrFractions) {
+            int foundAtThreshold;
+            e = FDRCLassifierNeuralNet::countScoreCandidatesByFDR(
+                    candidateScores,
+                    fdrThresh,
+                    &foundAtThreshold
+            ); ree;
+            const int fdrPercent = static_cast<int>(fdrThresh * 100);
+            fdrVsCount->insert(fdrPercent, foundAtThreshold);
+        }
     }
 
     QString outputString;

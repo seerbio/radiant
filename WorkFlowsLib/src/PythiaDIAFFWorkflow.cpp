@@ -38,6 +38,10 @@
 #include <QtConcurrent/QtConcurrent>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <vector>
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
@@ -1444,32 +1448,122 @@ namespace {
     }
 
     Err minMaxScaleScores(
-            const QVector<KarnnNNTarget> &karnnNNTargets,
-            QVector<KarnnNNTarget> *karnnNNTargetsNorm
+            QVector<KarnnNNTarget> *karnnNNTargets
             ) {
 
         ERR_INIT
 
-        e = ErrorUtils::isNotEmpty(karnnNNTargets); ree;
+        e = ErrorUtils::isNotEmpty(*karnnNNTargets); ree;
 
-        QVector<QVector<float>> vecs;
-        std::transform(
-                karnnNNTargets.begin(),
-                karnnNNTargets.end(),
-                std::back_inserter(vecs),
-                [](const KarnnNNTarget &kt){return kt.scoreVecNormalized;}
-                );
+        const int nRows = karnnNNTargets->size();
+        const int nCols = karnnNNTargets->first().scoreVecNormalized.size();
+        if (nCols <= 0) {
+            ERR_RETURN
+        }
 
-        Eigen::MatrixX<float> mat = EigenUtils::convertQVectorsToEigenMatrix(vecs);
-        EigenUtils::minMaxScaleMatrix(&mat);
-        const QVector<QVector<float>> vecsNorm = EigenUtils::convertEigenMatrixToQVectors(mat);
+        if (nRows < 4096) {
+            QVector<QVector<float>> vecs;
+            vecs.reserve(nRows);
+            for (const KarnnNNTarget &kt : *karnnNNTargets) {
+                vecs.push_back(kt.scoreVecNormalized);
+            }
+            Eigen::MatrixX<float> mat = EigenUtils::convertQVectorsToEigenMatrix(vecs);
+            EigenUtils::minMaxScaleMatrix(&mat);
+            const QVector<QVector<float>> vecsNorm = EigenUtils::convertEigenMatrixToQVectors(mat);
+            e = ErrorUtils::isEqual(vecsNorm.size(), nRows); ree;
+            for (int i = 0; i < nRows; ++i) {
+                (*karnnNNTargets)[i].scoreVecNormalized = vecsNorm.at(i);
+            }
+            ERR_RETURN
+        }
 
-        e = ErrorUtils::isEqual(vecsNorm.size(), karnnNNTargets.size()); ree;
+        const int chunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), nRows);
+        const int chunkSize = (nRows + chunks - 1) / chunks;
+        std::vector<std::vector<float>> chunkMins(
+            static_cast<size_t>(chunks),
+            std::vector<float>(static_cast<size_t>(nCols), std::numeric_limits<float>::infinity()));
+        std::vector<std::vector<float>> chunkMaxs(
+            static_cast<size_t>(chunks),
+            std::vector<float>(static_cast<size_t>(nCols), -std::numeric_limits<float>::infinity()));
+        std::vector<uint8_t> chunkHasNaN(static_cast<size_t>(chunks), 0);
 
-        for (int i = 0; i < vecsNorm.size(); i++) {
-            KarnnNNTarget ktNew = karnnNNTargets.at(i);
-            ktNew.scoreVecNormalized = vecsNorm.at(i);
-            karnnNNTargetsNorm->push_back(ktNew);
+        {
+            QVector<QFuture<void>> futures;
+            futures.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(nRows, start + chunkSize);
+                if (start >= end) break;
+                futures.push_back(QtConcurrent::run([karnnNNTargets, &chunkMins, &chunkMaxs, &chunkHasNaN, nCols, c, start, end]() {
+                    float *chunkMin = chunkMins[static_cast<size_t>(c)].data();
+                    float *chunkMax = chunkMaxs[static_cast<size_t>(c)].data();
+                    for (int row = start; row < end; ++row) {
+                        const float *values = karnnNNTargets->at(row).scoreVecNormalized.constData();
+                        for (int col = 0; col < nCols; ++col) {
+                            const float value = values[col];
+                            if (std::isnan(value)) {
+                                chunkHasNaN[static_cast<size_t>(c)] = 1;
+                                continue;
+                            }
+                            if (value < chunkMin[col]) chunkMin[col] = value;
+                            if (value > chunkMax[col]) chunkMax[col] = value;
+                        }
+                    }
+                }));
+            }
+            for (auto &future : futures) future.waitForFinished();
+        }
+
+        const bool hasNaN = std::any_of(chunkHasNaN.begin(), chunkHasNaN.end(), [](uint8_t value) { return value != 0; });
+        if (hasNaN) {
+            QVector<QVector<float>> vecs;
+            vecs.reserve(nRows);
+            for (const KarnnNNTarget &kt : *karnnNNTargets) {
+                vecs.push_back(kt.scoreVecNormalized);
+            }
+            Eigen::MatrixX<float> mat = EigenUtils::convertQVectorsToEigenMatrix(vecs);
+            EigenUtils::minMaxScaleMatrix(&mat);
+            const QVector<QVector<float>> vecsNorm = EigenUtils::convertEigenMatrixToQVectors(mat);
+            e = ErrorUtils::isEqual(vecsNorm.size(), nRows); ree;
+            for (int i = 0; i < nRows; ++i) {
+                (*karnnNNTargets)[i].scoreVecNormalized = vecsNorm.at(i);
+            }
+            ERR_RETURN
+        }
+
+        std::vector<float> minValues(static_cast<size_t>(nCols), std::numeric_limits<float>::infinity());
+        std::vector<float> minMaxDiffs(static_cast<size_t>(nCols), 1.0f);
+        for (int col = 0; col < nCols; ++col) {
+            float minValue = std::numeric_limits<float>::infinity();
+            float maxValue = -std::numeric_limits<float>::infinity();
+            for (int c = 0; c < chunks; ++c) {
+                minValue = std::min(minValue, chunkMins[static_cast<size_t>(c)][static_cast<size_t>(col)]);
+                maxValue = std::max(maxValue, chunkMaxs[static_cast<size_t>(c)][static_cast<size_t>(col)]);
+            }
+            minValues[static_cast<size_t>(col)] = minValue;
+            minMaxDiffs[static_cast<size_t>(col)] = std::max(maxValue - minValue, std::numeric_limits<float>::min());
+        }
+
+        {
+            QVector<QFuture<void>> futures;
+            futures.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(nRows, start + chunkSize);
+                if (start >= end) break;
+                futures.push_back(QtConcurrent::run([karnnNNTargets, &minValues, &minMaxDiffs, nCols, start, end]() {
+                    const float *minValue = minValues.data();
+                    const float *minMaxDiff = minMaxDiffs.data();
+                    for (int row = start; row < end; ++row) {
+                        float *values = (*karnnNNTargets)[row].scoreVecNormalized.data();
+                        for (int col = 0; col < nCols; ++col) {
+                            const float scaledValue = (values[col] - minValue[col]) / minMaxDiff[col];
+                            values[col] = std::isnan(scaledValue) ? 0.0f : scaledValue;
+                        }
+                    }
+                }));
+            }
+            for (auto &future : futures) future.waitForFinished();
         }
 
         ERR_RETURN
@@ -1593,7 +1687,12 @@ namespace {
             for (auto &future : futures) future.waitForFinished();
         }
 
-        e = minMaxScaleScores(karnnNNTargets, karnnNNTargetsNorm); ree;
+        e = minMaxScaleScores(&karnnNNTargets); ree;
+
+        karnnNNTargetsNorm->reserve(karnnNNTargetsNorm->size() + n);
+        for (KarnnNNTarget &target : karnnNNTargets) {
+            karnnNNTargetsNorm->push_back(std::move(target));
+        }
 
         ERR_RETURN
     }
