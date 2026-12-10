@@ -131,7 +131,10 @@ private:
         CandidateScores *candidateScores
         ) const;
 
-    Err setFullTheoMs2IonsScores(CandidateScores *candidateScores) const;
+    Err setFullTheoMs2IonsScores(
+        const QVector<MS2Ion> &ms2Ions,
+        CandidateScores *candidateScores
+        ) const;
 
 private:
 
