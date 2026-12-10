@@ -21,6 +21,10 @@
 namespace {
 
     bool hasValidSequence(const FragLibReaderRow &fragLibReaderRow) {
+        if (fragLibReaderRow.sequenceValidated != 0) {
+            return fragLibReaderRow.sequenceValidated > 0;
+        }
+
         const QStringList keySplit = fragLibReaderRow.peptideSequenceChargeKey.split(
             S_GLOBAL_SETTINGS.MODIFICATION_INTERNAL_SEP,
             Qt::SkipEmptyParts

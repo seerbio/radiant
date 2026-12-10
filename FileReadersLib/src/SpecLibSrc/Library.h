@@ -5,6 +5,7 @@
 #ifndef LIBRARY_H
 #define LIBRARY_H
 
+#include "AminoAcids.h"
 #include "ChemConstants.h"
 #include "Error.h"
 #include "FileReadersLib_Exports.h"
@@ -102,18 +103,19 @@ public:
 	static EntryConversionResult convertEntry(
 		const Entry &entry,
 		const std::string &precursor,
-		const std::vector<PG> &proteinIds
+		const QVector<QString> &sharedProteinGroups
 		) {
 		ERR_INIT
 		EntryConversionResult result;
 
 		FragLibReaderRow flrr;
-		flrr.proteinGroups = QString::fromStdString(proteinIds.at(entry.pidIndex).names);
+		flrr.proteinGroups = sharedProteinGroups.at(entry.pidIndex);
 
 		QString specLibPeptide = QString::fromStdString(precursor);
 		const QChar specLibPeptideCharge = specLibPeptide.back();
 		specLibPeptide.chop(1);
 		const PeptideString peptideString = PeptideStringWithMods(specLibPeptide).removeUniModChars();
+		flrr.sequenceValidated = AminoAcids::validPeptideSequence(peptideString) ? 1 : -1;
 		specLibPeptide += '|' + specLibPeptideCharge;
 
 		flrr.peptideSequenceChargeKey = specLibPeptide;
@@ -158,6 +160,19 @@ public:
 		result.error = e;
 		result.row = flrr;
 		return result;
+	}
+
+	static EntryConversionResult convertEntry(
+		const Entry &entry,
+		const std::string &precursor,
+		const std::vector<PG> &proteinIds
+		) {
+
+		QVector<QString> sharedProteinGroups(static_cast<int>(proteinIds.size()));
+		for (int i = 0; i < static_cast<int>(proteinIds.size()); ++i) {
+			sharedProteinGroups[i] = QString::fromStdString(proteinIds[static_cast<size_t>(i)].names);
+		}
+		return convertEntry(entry, precursor, sharedProteinGroups);
 	}
 
 	struct EntryConverter {
@@ -247,6 +262,11 @@ public:
 		}
 
 		const int numEntries = static_cast<int>(entries.size());
+		QVector<QString> sharedProteinGroups(static_cast<int>(proteinIds.size()));
+		for (int p = 0; p < static_cast<int>(proteinIds.size()); ++p) {
+			sharedProteinGroups[p] = QString::fromStdString(proteinIds[static_cast<size_t>(p)].names);
+		}
+
 		const int outputStart = fragLibReaderRows->size();
 		fragLibReaderRows->resize(outputStart + numEntries);
 		if (numEntries > 0) {
@@ -272,7 +292,7 @@ public:
 						EntryConversionResult result = convertEntry(
 							entries[static_cast<size_t>(idx)],
 							precursors[static_cast<size_t>(idx)],
-							proteinIds
+							sharedProteinGroups
 							);
 						if (result.error != eNoError) {
 							chunkErrs[static_cast<size_t>(c)] = result.error;
