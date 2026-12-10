@@ -17,7 +17,9 @@
 #include <QSharedPointer>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <mutex>
 #include <numeric>
 
 class TargetDecoyPairParallelInput;
@@ -30,6 +32,13 @@ struct TargetKeyScoringContext {
     MsFrame *msFrameMzTarget = nullptr;
     TurboXIC *turboXicMS2 = nullptr;
     Ms2IonMobilityIndexBase *ms2IonMobilityIndex = nullptr;
+};
+
+struct SharedTargetKeyContextSlot {
+    std::once_flag initFlag;
+    Err initErr = eNoError;
+    QSharedPointer<TargetKeyScoringContext> context;
+    std::atomic<int> remainingSlices{0};
 };
 
 namespace {
@@ -371,6 +380,7 @@ public:
     int candidateSliceIndex = 0;
     int candidateSliceCount = 1;
     const TargetKeyScoringContext *targetKeyContext = nullptr;
+    SharedTargetKeyContextSlot *contextSlot = nullptr;
 };
 
 
@@ -820,8 +830,8 @@ namespace {
         }
     };
 
-    QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> parallelScoreLogic(
-            const QVector<TargetDecoyPairParallelInput> &inputs
+    QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> scoreSingleInput(
+            const TargetDecoyPairParallelInput &pi
             ) {
 
         ERR_INIT
@@ -829,35 +839,53 @@ namespace {
         QElapsedTimer et;
         et.start();
 
-        e = ErrorUtils::isNotEmpty(inputs); rree;
-
-        QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> outputs;
-
-        for (const TargetDecoyPairParallelInput &pi : inputs) {
-
-        	if (pi.turboXicMS1) {
-        		e = ErrorUtils::isTrue(pi.turboXicMS1->isInit()); rree;
-        	}
-
-            QVector<TargetDecoyCandidatePair*> targetDecoyPointers = sliceTargetDecoyPointers(
-                pi.targetDecoyPointers,
-                pi.candidateSliceIndex,
-                pi.candidateSliceCount
-                );
-
-            MsFrame *msFrameMzTargetPntr = pi.msFrameMzTarget;
-            TurboXIC *turboXicMS2Pntr = pi.turboXicMS2;
-            Ms2IonMobilityIndexBase *ms2IonMobilityIndexPntr = nullptr;
-            if (pi.targetKeyContext != nullptr) {
-                msFrameMzTargetPntr = pi.targetKeyContext->msFrameMzTarget;
-                turboXicMS2Pntr = pi.targetKeyContext->turboXicMS2;
-                ms2IonMobilityIndexPntr = pi.targetKeyContext->ms2IonMobilityIndex;
+        struct ContextSliceReleaseGuard {
+            SharedTargetKeyContextSlot *slot = nullptr;
+            ~ContextSliceReleaseGuard() {
+                if (slot != nullptr
+                    && slot->remainingSlices.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                    slot->context.clear();
+                }
             }
+        } releaseGuard{pi.contextSlot};
 
-            if (targetDecoyPointers.isEmpty()) {
-                qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << pi.targetKey << "Target key is empty";
-                continue;
+        if (pi.turboXicMS1) {
+            e = ErrorUtils::isTrue(pi.turboXicMS1->isInit()); rree;
+        }
+
+        QVector<TargetDecoyCandidatePair*> targetDecoyPointers = sliceTargetDecoyPointers(
+            pi.targetDecoyPointers,
+            pi.candidateSliceIndex,
+            pi.candidateSliceCount
+            );
+
+        if (targetDecoyPointers.isEmpty()) {
+            qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << pi.targetKey << "Target key is empty";
+            return {eNoError, {}};
+        }
+
+        MsFrame *msFrameMzTargetPntr = pi.msFrameMzTarget;
+        TurboXIC *turboXicMS2Pntr = pi.turboXicMS2;
+        Ms2IonMobilityIndexBase *ms2IonMobilityIndexPntr = nullptr;
+        if (pi.contextSlot != nullptr) {
+            std::call_once(pi.contextSlot->initFlag, [&]() {
+                auto ctx = QSharedPointer<TargetKeyScoringContext>::create();
+                pi.contextSlot->initErr = buildTargetKeyScoringContext(pi, ctx.data());
+                if (pi.contextSlot->initErr == eNoError) {
+                    pi.contextSlot->context = ctx;
+                }
+            });
+            e = pi.contextSlot->initErr; rree;
+            if (!pi.contextSlot->context.isNull()) {
+                msFrameMzTargetPntr = pi.contextSlot->context->msFrameMzTarget;
+                turboXicMS2Pntr = pi.contextSlot->context->turboXicMS2;
+                ms2IonMobilityIndexPntr = pi.contextSlot->context->ms2IonMobilityIndex;
             }
+        } else if (pi.targetKeyContext != nullptr) {
+            msFrameMzTargetPntr = pi.targetKeyContext->msFrameMzTarget;
+            turboXicMS2Pntr = pi.targetKeyContext->turboXicMS2;
+            ms2IonMobilityIndexPntr = pi.targetKeyContext->ms2IonMobilityIndex;
+        }
 
             const int scoringTopNMs2Ions = pi.topNMs2Ions;
 
@@ -983,14 +1011,49 @@ namespace {
                          << allCandidateScores.size();
             }
 
-            if (pi.pythiaParameters.verbosity > 0) {
-                qDebug() << "Target key processed in" << pi.targetKey << et.restart() << "mSec";
-            }
-
-            outputs.push_back({e, allCandidateScores});
+        if (pi.pythiaParameters.verbosity > 0) {
+            qDebug() << "Target key processed in" << pi.targetKey << et.restart() << "mSec";
         }
 
-        return outputs;
+        return {e, allCandidateScores};
+    }
+
+    Err executeParallelScoringInputs(
+        QVector<TargetDecoyPairParallelInput> *parallelInputs,
+        QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScoresPairsVec
+        ) {
+
+        ERR_INIT
+
+        e = ErrorUtils::isNotEmpty(*parallelInputs); ree;
+
+        QHash<MzTargetKey, QSharedPointer<SharedTargetKeyContextSlot>> slotsByKey;
+        slotsByKey.reserve(parallelInputs->size());
+        for (TargetDecoyPairParallelInput &pi : *parallelInputs) {
+            auto &slot = slotsByKey[pi.targetKey];
+            if (slot.isNull()) {
+                slot = QSharedPointer<SharedTargetKeyContextSlot>::create();
+            }
+            slot->remainingSlices.fetch_add(1, std::memory_order_relaxed);
+            pi.contextSlot = slot.data();
+        }
+
+        QFuture<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> futures
+            = QtConcurrent::mapped(*parallelInputs, scoreSingleInput);
+        futures.waitForFinished();
+
+        int totalPairs = 0;
+        for (int i = 0; i < parallelInputs->size(); ++i) {
+            const auto &res = futures.resultAt(i);
+            e = res.first; ree;
+            totalPairs += res.second.size();
+        }
+        candidateScoresPairsVec->reserve(totalPairs);
+        for (int i = 0; i < parallelInputs->size(); ++i) {
+            candidateScoresPairsVec->append(futures.resultAt(i).second);
+        }
+
+        ERR_RETURN
     }
 
 }//namespace
@@ -1009,6 +1072,7 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
 
     ERR_INIT
 
+    Q_UNUSED(threadCount);
     e = ErrorUtils::isTrue(m_pythiaParameters.isValid()); ree;
     e = ErrorUtils::isTrue(m_msReaderPointerAcc->ptr->isInit()); ree;
     e = ErrorUtils::isFalse(m_diaTargetFrames.isEmpty()); ree;
@@ -1016,13 +1080,7 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
     e = ErrorUtils::isNotEmpty(features); ree;
 
     candidateScoresPairsVec->clear();
-
-    if (m_msReaderPointerAcc->useLazyLoading() && msCalibratomatic.isInitCalMS2()) {
-        // Lazy target scan points are recalibrated during context build.  Since
-        // coefficients can change between scoreTargetDecoyPairs invocations,
-        // force rebuild to avoid reusing stale recalibrated point sets.
-        clearTargetKeyScoringContextCache();
-    }
+    clearTargetKeyScoringContextCache();
 
     QVector<TargetDecoyPairParallelInput> parallelInputs;
     e = buildParallelInput(
@@ -1038,83 +1096,7 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
             &parallelInputs
             ); ree;
 
-    for (TargetDecoyPairParallelInput &parallelInput : parallelInputs) {
-        const bool cachedContextExists
-            = m_targetKeyScoringContextCache.contains(parallelInput.targetKey);
-        const TargetKeyScoringContext *cachedContext = cachedContextExists
-            ? m_targetKeyScoringContextCache.value(parallelInput.targetKey).data()
-            : nullptr;
-        const bool needsMs2IonMobilityIndex = readerHasIonMobility(parallelInput.msReaderPointerAcc)
-            && containsMs2IonMobilityFeature(parallelInput.features);
-        const bool missingRequiredMs2IonMobilityIndex = cachedContext != nullptr
-            && needsMs2IonMobilityIndex
-            && cachedContext->ms2IonMobilityIndex == nullptr;
-        const bool incompatibleCachedContext = cachedContextExists
-            && !cachedTargetKeyContextIsCompatible(
-                parallelInput.msFrameMzTarget,
-                parallelInput.turboXicMS2,
-                cachedContext
-                );
-        if (!cachedContextExists
-            || incompatibleCachedContext
-            || missingRequiredMs2IonMobilityIndex) {
-            auto context = QSharedPointer<TargetKeyScoringContext>::create();
-            e = buildTargetKeyScoringContext(parallelInput, context.data()); ree;
-            m_targetKeyScoringContextCache.insert(parallelInput.targetKey, context);
-        }
-
-        parallelInput.targetKeyContext = m_targetKeyScoringContextCache.value(parallelInput.targetKey).data();
-    }
-
-    QVector<QVector<TargetDecoyPairParallelInput>> parallelInputsTranched;
-    e = ParallelUtils::trancheVectorForParallelization(
-            parallelInputs,
-            threadCount,
-            &parallelInputsTranched
-            ); ree;
-
-    const auto filterEmptyTranchesTerminatorLogic = [](const QVector<TargetDecoyPairParallelInput> &input) {
-        return input.isEmpty();
-    };
-    const auto terminator = std::remove_if(
-        parallelInputsTranched.begin(),
-        parallelInputsTranched.end(),
-        filterEmptyTranchesTerminatorLogic
-        );
-    parallelInputsTranched.erase(terminator, parallelInputsTranched.end());
-
-    e = ErrorUtils::isNotEmpty(parallelInputsTranched); ree;
-
-#define PARALLEL_SCORE
-#ifdef PARALLEL_SCORE
-    QFuture<QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>>> futures = QtConcurrent::mapped(
-            parallelInputsTranched,
-            parallelScoreLogic
-            );
-    futures.waitForFinished();
-
-    for (const QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> &results : futures) {
-
-        const QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> &result = results;
-        for (const QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> &r : result) {
-            e = r.first; ree;
-            const QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> &candidateScoresTargetMz = r.second;
-            candidateScoresPairsVec->append(candidateScoresTargetMz);
-        }
-    }
-#else
-    for(const QVector<TargetDecoyPairParallelInput> &tdppis : parallelInputsTranched) {
-
-        const QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> results = parallelScoreLogic(
-                tdppis
-                ); ree;
-
-        for (const QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> &res : results) {
-            e = res.first; ree;
-            candidateScoresPairsVec->append(res.second);
-        }
-    }
-#endif
+    e = executeParallelScoringInputs(&parallelInputs, candidateScoresPairsVec); ree;
 
     ERR_RETURN
 }
@@ -1134,6 +1116,7 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
 
     ERR_INIT
 
+    Q_UNUSED(threadCount);
     e = ErrorUtils::isTrue(m_pythiaParameters.isValid()); ree;
     e = ErrorUtils::isTrue(m_msReaderPointerAcc->ptr->isInit()); ree;
     e = ErrorUtils::isFalse(m_diaTargetFrames.isEmpty()); ree;
@@ -1141,13 +1124,7 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
     e = ErrorUtils::isNotEmpty(features); ree;
 
     candidateScoresPairsVec->clear();
-
-    if (m_msReaderPointerAcc->useLazyLoading() && msCalibratomatic.isInitCalMS2()) {
-        // Lazy target scan points are recalibrated during context build.  Since
-        // coefficients can change between scoreTargetDecoyPairs invocations,
-        // force rebuild to avoid reusing stale recalibrated point sets.
-        clearTargetKeyScoringContextCache();
-    }
+    clearTargetKeyScoringContextCache();
 
     QVector<TargetDecoyPairParallelInput> parallelInputs;
     e = buildParallelInput(
@@ -1163,83 +1140,7 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
             &parallelInputs
             ); ree;
 
-    for (TargetDecoyPairParallelInput &parallelInput : parallelInputs) {
-        const bool cachedContextExists
-            = m_targetKeyScoringContextCache.contains(parallelInput.targetKey);
-        const TargetKeyScoringContext *cachedContext = cachedContextExists
-            ? m_targetKeyScoringContextCache.value(parallelInput.targetKey).data()
-            : nullptr;
-        const bool needsMs2IonMobilityIndex = readerHasIonMobility(parallelInput.msReaderPointerAcc)
-            && containsMs2IonMobilityFeature(parallelInput.features);
-        const bool missingRequiredMs2IonMobilityIndex = cachedContext != nullptr
-            && needsMs2IonMobilityIndex
-            && cachedContext->ms2IonMobilityIndex == nullptr;
-        const bool incompatibleCachedContext = cachedContextExists
-            && !cachedTargetKeyContextIsCompatible(
-                parallelInput.msFrameMzTarget,
-                parallelInput.turboXicMS2,
-                cachedContext
-                );
-        if (!cachedContextExists
-            || incompatibleCachedContext
-            || missingRequiredMs2IonMobilityIndex) {
-            auto context = QSharedPointer<TargetKeyScoringContext>::create();
-            e = buildTargetKeyScoringContext(parallelInput, context.data()); ree;
-            m_targetKeyScoringContextCache.insert(parallelInput.targetKey, context);
-        }
-
-        parallelInput.targetKeyContext = m_targetKeyScoringContextCache.value(parallelInput.targetKey).data();
-    }
-
-    QVector<QVector<TargetDecoyPairParallelInput>> parallelInputsTranched;
-    e = ParallelUtils::trancheVectorForParallelization(
-            parallelInputs,
-            threadCount,
-            &parallelInputsTranched
-            ); ree;
-
-    const auto filterEmptyTranchesTerminatorLogic = [](const QVector<TargetDecoyPairParallelInput> &input) {
-        return input.isEmpty();
-    };
-    const auto terminator = std::remove_if(
-        parallelInputsTranched.begin(),
-        parallelInputsTranched.end(),
-        filterEmptyTranchesTerminatorLogic
-        );
-    parallelInputsTranched.erase(terminator, parallelInputsTranched.end());
-
-    e = ErrorUtils::isNotEmpty(parallelInputsTranched); ree;
-
-#define PARALLEL_SCORE2
-#ifdef PARALLEL_SCORE2
-    QFuture<QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>>> futures = QtConcurrent::mapped(
-            parallelInputsTranched,
-            parallelScoreLogic
-            );
-    futures.waitForFinished();
-
-    for (const QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> &results : futures) {
-
-        const QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> &result = results;
-        for (const QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> &r : result) {
-            e = r.first; ree;
-            QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> candidateScoresTargetMz = r.second;
-            candidateScoresPairsVec->append(candidateScoresTargetMz);
-        }
-    }
-#else
-    for(const QVector<TargetDecoyPairParallelInput> &tdppis : parallelInputsTranched) {
-
-        const QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> results = parallelScoreLogic(
-                tdppis
-                ); ree;
-
-        for (const QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> &res : results) {
-            e = res.first; ree;
-            candidateScoresPairsVec->append(res.second);
-        }
-    }
-#endif
+    e = executeParallelScoringInputs(&parallelInputs, candidateScoresPairsVec); ree;
 
     ERR_RETURN
 }
