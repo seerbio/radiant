@@ -14,11 +14,13 @@
 #include "SpecLibStructures.h"
 
 #include <QDebug>
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <vector>
 #include <string>
 #include <regex>
+#include <utility>
 #include <QtConcurrent/QtConcurrent>
 
 
@@ -204,7 +206,7 @@ public:
 	template<class F>
 	Err read(
 		F &input,
-		QList<FragLibReaderRow> *fragLibReaderRows
+		QVector<FragLibReaderRow> *fragLibReaderRows
 		) {
 
 		ERR_INIT
@@ -244,33 +246,87 @@ public:
 			Readers::readVector(input, elution_groups);
 		}
 
-		fragLibReaderRows->reserve(static_cast<int>(entries.size()));
-		QVector<int> entryIndices;
-		entryIndices.reserve(static_cast<int>(entries.size()));
-		for (int i = 0; i < static_cast<int>(entries.size()); ++i) {
-			entryIndices.push_back(i);
-		}
+		const int numEntries = static_cast<int>(entries.size());
+		const int outputStart = fragLibReaderRows->size();
+		fragLibReaderRows->resize(outputStart + numEntries);
+		if (numEntries > 0) {
+			const int numChunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), numEntries);
+			const int chunkSize = (numEntries + numChunks - 1) / numChunks;
+			std::vector<Err> chunkErrs(static_cast<size_t>(numChunks), eNoError);
+			std::vector<int> chunkDropped(static_cast<size_t>(numChunks), 0);
+			std::vector<int> chunkAffected(static_cast<size_t>(numChunks), 0);
 
-		const EntryConverter convert{this};
-		int droppedFragmentCount = 0;
-		int affectedPrecursorCount = 0;
-		const QFuture<EntryConversionResult> results = QtConcurrent::mapped(entryIndices, convert);
-		for (const EntryConversionResult &result : results.results()) {
-			e = result.error; ree;
-			droppedFragmentCount += result.droppedFragmentCount;
-			if (result.affectedPrecursor) {
-				affectedPrecursorCount++;
+			QVector<QFuture<void>> futures;
+			futures.reserve(numChunks);
+			FragLibReaderRow *dst = fragLibReaderRows->data();
+			for (int c = 0; c < numChunks; ++c) {
+				const int start = c * chunkSize;
+				const int end = std::min(numEntries, start + chunkSize);
+				if (start >= end) {
+					break;
+				}
+				futures.push_back(QtConcurrent::run([&, c, start, end, dst]() {
+					int droppedLocal = 0;
+					int affectedLocal = 0;
+					for (int idx = start; idx < end; ++idx) {
+						EntryConversionResult result = convertEntry(
+							entries[static_cast<size_t>(idx)],
+							precursors[static_cast<size_t>(idx)],
+							proteinIds
+							);
+						if (result.error != eNoError) {
+							chunkErrs[static_cast<size_t>(c)] = result.error;
+							return;
+						}
+						droppedLocal += result.droppedFragmentCount;
+						if (result.affectedPrecursor) {
+							++affectedLocal;
+						}
+						dst[outputStart + idx] = std::move(result.row);
+					}
+					chunkDropped[static_cast<size_t>(c)] = droppedLocal;
+					chunkAffected[static_cast<size_t>(c)] = affectedLocal;
+				}));
 			}
-			fragLibReaderRows->push_back(result.row);
+			for (auto &future : futures) {
+				future.waitForFinished();
+			}
+
+			std::vector<Entry>().swap(entries);
+			std::vector<std::string>().swap(precursors);
+
+			int droppedFragmentCount = 0;
+			int affectedPrecursorCount = 0;
+			for (int c = 0; c < numChunks; ++c) {
+				e = chunkErrs[static_cast<size_t>(c)]; ree;
+				droppedFragmentCount += chunkDropped[static_cast<size_t>(c)];
+				affectedPrecursorCount += chunkAffected[static_cast<size_t>(c)];
+			}
+
+			if (droppedFragmentCount > 0) {
+				qWarning() << qPrintable(S_GLOBAL_TIMER.elapsed())
+				           << "Dropped"
+				           << droppedFragmentCount
+				           << "fragments across"
+				           << affectedPrecursorCount
+				           << "precursors because fragment charge exceeded precursor charge while reading speclib";
+			}
 		}
 
-		if (droppedFragmentCount > 0) {
-			qWarning() << qPrintable(S_GLOBAL_TIMER.elapsed())
-			           << "Dropped"
-			           << droppedFragmentCount
-			           << "fragments across"
-			           << affectedPrecursorCount
-			           << "precursors because fragment charge exceeded precursor charge while reading speclib";
+		ERR_RETURN
+	}
+
+	template<class F>
+	Err read(
+		F &input,
+		QList<FragLibReaderRow> *fragLibReaderRows
+		) {
+		ERR_INIT
+		QVector<FragLibReaderRow> rowsVec;
+		e = read(input, &rowsVec); ree;
+		fragLibReaderRows->reserve(fragLibReaderRows->size() + rowsVec.size());
+		for (FragLibReaderRow &row : rowsVec) {
+			fragLibReaderRows->push_back(std::move(row));
 		}
 
 		ERR_RETURN

@@ -32,6 +32,23 @@ Err TargetDecoyCandidatePairManager::init(
     ERR_RETURN
 }
 
+Err TargetDecoyCandidatePairManager::init(
+        const PythiaParameters &pythiaParameters,
+        QVector<FragLibReaderRow> *fragLibReaderRows
+        ) {
+
+    ERR_INIT
+
+    e = ErrorUtils::isTrue(pythiaParameters.isValid()); ree;
+    e = ErrorUtils::isFalse(fragLibReaderRows->isEmpty()); ree;
+
+    m_pythiaParameters = pythiaParameters;
+
+    e = buildTargetDecoyCandidatePairs(fragLibReaderRows); ree;
+
+    ERR_RETURN
+}
+
 namespace {
 
     float calculateDecoyMassDelta(const PeptideStringWithMods &peptideStringWithMods) {
@@ -143,8 +160,9 @@ namespace {
     }
 
 }//namespace
+template <typename Container>
 Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs(
-        QList<FragLibReaderRow> *fragLibReaderRows
+        Container *fragLibReaderRows
         ) {
 
     ERR_INIT
@@ -215,6 +233,13 @@ Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs(
 
     ERR_RETURN
 }
+
+template Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs<QList<FragLibReaderRow>>(
+    QList<FragLibReaderRow> *fragLibReaderRows
+    );
+template Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs<QVector<FragLibReaderRow>>(
+    QVector<FragLibReaderRow> *fragLibReaderRows
+    );
 
 namespace {
 

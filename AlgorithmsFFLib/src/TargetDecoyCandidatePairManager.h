@@ -13,6 +13,9 @@
 #include "PythiaParameterReader.h"
 #include "TargetDecoyCandidatePair.h"
 
+#include <QList>
+#include <QVector>
+
 
 using namespace Error;
 
@@ -46,6 +49,11 @@ public:
     Err init(
             const PythiaParameters &pythiaParameters,
             QList<FragLibReaderRow> *fragLibReaderRows
+            );
+
+    Err init(
+            const PythiaParameters &pythiaParameters,
+            QVector<FragLibReaderRow> *fragLibReaderRows
             );
 
     /**
@@ -82,7 +90,8 @@ public:
 
 private:
 
-    Err buildTargetDecoyCandidatePairs(QList<FragLibReaderRow> *fragLibReaderRows);
+    template <typename Container>
+    Err buildTargetDecoyCandidatePairs(Container *fragLibReaderRows);
     Err filterDecoySequencesThatAreAlsoTargetSequences();
 
 private:
