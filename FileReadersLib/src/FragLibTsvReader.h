@@ -160,6 +160,11 @@ public:
             QList<FragLibReaderRow> *fragLibReaderRows
     );
 
+    Err getFragLibReaderRows(
+            const QString &fragLibFilePath,
+            QVector<FragLibReaderRow> *fragLibReaderRows
+    );
+
     void setEnableTerminalByPenultimateDecoyAnnotationShift(bool enable);
 
     static Err inferIonLabelsForTest(
