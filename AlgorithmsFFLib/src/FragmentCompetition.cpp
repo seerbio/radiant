@@ -152,58 +152,62 @@ bool winsTie(const Candidate &first, const Candidate &second) {
     return first.inputIndex < second.inputIndex;
 }
 
-void resolveSingleCharge(
+void resolveSingleChargeRange(
     const std::vector<Candidate> &observed,
     const std::vector<int> &bucketIndices,
+    const std::vector<int> &ordered,
+    int rangeStart,
+    int rangeEnd,
     int minimumSharedFragments,
     std::vector<uint8_t> *retained) {
     auto &keep = *retained;
-    const int count = static_cast<int>(bucketIndices.size());
+    const int count = rangeEnd - rangeStart;
     if (count < 2) return;
-    std::vector<int> ordered(count), parents(count);
-    std::iota(ordered.begin(), ordered.end(), 0);
+    std::vector<int> parents(static_cast<std::size_t>(count));
     std::iota(parents.begin(), parents.end(), 0);
-    std::stable_sort(ordered.begin(), ordered.end(), [&](int left, int right) {
-        return observed[bucketIndices[left]].mass < observed[bucketIndices[right]].mass;
-    });
-    for (int position = 0; position < count; ++position) {
-        const int firstLocal = ordered[position];
-        const Candidate &first = observed[bucketIndices[firstLocal]];
+
+    for (int pos = 0; pos < count; ++pos) {
+        const int firstLocal = ordered[static_cast<std::size_t>(rangeStart + pos)];
+        const Candidate &first = observed[bucketIndices[static_cast<std::size_t>(firstLocal)]];
         const double maximumMass = first.mass / (1.0 - precursorTolerance);
-        for (int next = position + 1; next < count; ++next) {
-            const int secondLocal = ordered[next];
-            const Candidate &second = observed[bucketIndices[secondLocal]];
+        for (int next = pos + 1; next < count; ++next) {
+            const int secondLocal = ordered[static_cast<std::size_t>(rangeStart + next)];
+            const Candidate &second = observed[bucketIndices[static_cast<std::size_t>(secondLocal)]];
             if (second.mass > maximumMass) break;
             if (std::abs(first.apex - second.apex)
                 > maximumApexWidthFraction * std::min(first.width, second.width)) continue;
             if (!shareEnoughFragments(first, second, minimumSharedFragments)) continue;
-            const int firstRoot = findRoot(firstLocal, &parents);
-            const int secondRoot = findRoot(secondLocal, &parents);
+            const int firstRoot = findRoot(pos, &parents);
+            const int secondRoot = findRoot(next, &parents);
             if (firstRoot != secondRoot) parents[secondRoot] = firstRoot;
         }
     }
 
-    std::vector<int> heads(count, -1), nextMember(count, -1), groupSizes(count, 0);
-    for (int index = count - 1; index >= 0; --index) {
-        const int root = findRoot(index, &parents);
-        nextMember[index] = heads[root];
-        heads[root] = index;
-        ++groupSizes[root];
+    std::vector<int> heads(static_cast<std::size_t>(count), -1);
+    std::vector<int> nextMember(static_cast<std::size_t>(count), -1);
+    std::vector<int> groupSizes(static_cast<std::size_t>(count), 0);
+    for (int idx = count - 1; idx >= 0; --idx) {
+        const int root = findRoot(idx, &parents);
+        nextMember[static_cast<std::size_t>(idx)] = heads[static_cast<std::size_t>(root)];
+        heads[static_cast<std::size_t>(root)] = idx;
+        ++groupSizes[static_cast<std::size_t>(root)];
     }
     for (int root = 0; root < count; ++root) {
-        if (groupSizes[root] < 2) continue;
+        if (groupSizes[static_cast<std::size_t>(root)] < 2) continue;
         int winner = -1;
         double bestEvidence = 0.0;
-        for (int index = heads[root]; index >= 0; index = nextMember[index]) {
-            const Candidate &candidate = observed[bucketIndices[index]];
+        for (int idx = heads[static_cast<std::size_t>(root)]; idx >= 0; idx = nextMember[static_cast<std::size_t>(idx)]) {
+            const int origLocal = ordered[static_cast<std::size_t>(rangeStart + idx)];
+            const Candidate &candidate = observed[bucketIndices[static_cast<std::size_t>(origLocal)]];
             keep[candidate.inputIndex] = 0;
             double evidence = 0.0;
             for (int ion = 0; ion < ionCount; ++ion) {
                 if (!candidate.supported[ion]) continue;
                 bool shared = false;
-                for (int other = heads[root]; other >= 0 && !shared; other = nextMember[other]) {
-                    if (other == index) continue;
-                    for (double mz : observed[bucketIndices[other]].searched) {
+                for (int other = heads[static_cast<std::size_t>(root)]; other >= 0 && !shared; other = nextMember[static_cast<std::size_t>(other)]) {
+                    if (other == idx) continue;
+                    const int otherOrigLocal = ordered[static_cast<std::size_t>(rangeStart + other)];
+                    for (double mz : observed[bucketIndices[static_cast<std::size_t>(otherOrigLocal)]].searched) {
                         if (std::isfinite(mz) && mz > 0.0
                             && fragmentsMatch(candidate.searched[ion], mz)) {
                             shared = true;
@@ -214,13 +218,75 @@ void resolveSingleCharge(
                 if (!shared) evidence += candidate.weighted[ion];
             }
             if (winner < 0 || evidence > bestEvidence
-                || (evidence == bestEvidence && winsTie(candidate, observed[bucketIndices[winner]]))) {
-                winner = index;
+                || (evidence == bestEvidence && winsTie(candidate, observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + winner)])]]))) {
+                winner = idx;
                 bestEvidence = evidence;
             }
         }
-        if (winner >= 0 && bestEvidence > 0.0) keep[observed[bucketIndices[winner]].inputIndex] = 1;
+        if (winner >= 0 && bestEvidence > 0.0) {
+            keep[observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + winner)])]].inputIndex] = 1;
+        }
     }
+}
+
+void resolveSingleCharge(
+    const std::vector<Candidate> &observed,
+    const std::vector<int> &bucketIndices,
+    int minimumSharedFragments,
+    std::vector<uint8_t> *retained) {
+    const int count = static_cast<int>(bucketIndices.size());
+    if (count < 2) return;
+    std::vector<int> ordered(static_cast<std::size_t>(count));
+    std::iota(ordered.begin(), ordered.end(), 0);
+    if (count >= 65536) {
+        ParallelUtils::parallelSort(ordered.begin(), ordered.end(), [&](int left, int right) {
+            const double ml = observed[bucketIndices[static_cast<std::size_t>(left)]].mass;
+            const double mr = observed[bucketIndices[static_cast<std::size_t>(right)]].mass;
+            return (ml < mr) || (ml == mr && left < right);
+        });
+    } else {
+        std::stable_sort(ordered.begin(), ordered.end(), [&](int left, int right) {
+            return observed[bucketIndices[static_cast<std::size_t>(left)]].mass
+                 < observed[bucketIndices[static_cast<std::size_t>(right)]].mass;
+        });
+    }
+
+    if (count < 32768) {
+        resolveSingleChargeRange(observed, bucketIndices, ordered, 0, count, minimumSharedFragments, retained);
+        return;
+    }
+
+    const int maxTasks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), 32);
+    const int targetChunk = std::max(4096, (count + maxTasks - 1) / maxTasks);
+    std::vector<std::pair<int, int>> ranges;
+    int rStart = 0;
+    while (rStart < count) {
+        int probe = std::min(count, rStart + targetChunk);
+        while (probe < count) {
+            const double prevMass = observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(probe - 1)])]].mass;
+            const double curMass = observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(probe)])]].mass;
+            if (curMass > prevMass / (1.0 - precursorTolerance)) {
+                break;
+            }
+            ++probe;
+        }
+        ranges.emplace_back(rStart, probe);
+        rStart = probe;
+    }
+
+    if (ranges.size() <= 1) {
+        resolveSingleChargeRange(observed, bucketIndices, ordered, 0, count, minimumSharedFragments, retained);
+        return;
+    }
+
+    QVector<QFuture<void>> futs;
+    futs.reserve(static_cast<int>(ranges.size()));
+    for (const auto &rg : ranges) {
+        futs.push_back(QtConcurrent::run([&observed, &bucketIndices, &ordered, rg, minimumSharedFragments, retained]() {
+            resolveSingleChargeRange(observed, bucketIndices, ordered, rg.first, rg.second, minimumSharedFragments, retained);
+        }));
+    }
+    for (auto &f : futs) f.waitForFinished();
 }
 
 void resolve(

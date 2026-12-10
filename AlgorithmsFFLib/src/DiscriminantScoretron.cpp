@@ -361,36 +361,56 @@ Err DiscriminantScoretron::applyWeights(
     e = ErrorUtils::isNotEmpty(weights); ree;
     e = ErrorUtils::isNotEmpty(featuresArray); ree;
 
-    if (threadCount == 1) {
+    const int n = featuresArray.size();
+    if (threadCount == 1 || n < 4096) {
         const QPair<Err, QVector<float>> result = applyWeightsLogic(weights, featuresArray);
         e = result.first; ree;
         discriminantScores->append(result.second);
         ERR_RETURN
     }
 
-    QVector<QVector<FeaturesArray*>> featuresArrayPntrsTranched;
-    e = ParallelUtils::trancheVectorForParallelizationInOrder(
-        featuresArray,
-        threadCount,
-        0,
-        &featuresArrayPntrsTranched
-        ); ree;
+    const int nCols = weights.size();
+    const int baseOffset = discriminantScores->size();
+    discriminantScores->resize(baseOffset + n);
+    float *dst = discriminantScores->data() + baseOffset;
+    FeaturesArray *const *src = featuresArray.constData();
+    const float *wPtr = weights.constData();
 
-    const auto applyWeightsBinder = std::bind(
-        applyWeightsLogic,
-        weights,
-        std::placeholders::_1
-        );
-
-    QFuture<QPair<Err, QVector<float>>> result = QtConcurrent::mapped(
-        featuresArrayPntrsTranched,
-        applyWeightsBinder
-        );
-    result.waitForFinished();
-
-    for (const QPair<Err, QVector<float>> &res : result) {
-        e = res.first; ree;
-        discriminantScores->append(res.second);
+    const int chunks = qBound(1, std::min(threadCount, ParallelUtils::globalThreadPoolThreadCount()), n);
+    const int chunkSize = (n + chunks - 1) / chunks;
+    std::vector<Err> chunkErrs(static_cast<size_t>(chunks), eNoError);
+    QVector<QFuture<void>> futs;
+    futs.reserve(chunks);
+    for (int c = 0; c < chunks; ++c) {
+        const int start = c * chunkSize;
+        const int end = std::min(n, start + chunkSize);
+        if (start >= end) break;
+        futs.push_back(QtConcurrent::run([src, wPtr, dst, nCols, &chunkErrs, c, start, end]() {
+            if (src[start] == nullptr || src[start]->size() != nCols) {
+                chunkErrs[static_cast<size_t>(c)] = eValueError;
+                return;
+            }
+            const int rows = end - start;
+            Eigen::MatrixX<float> A(rows, nCols);
+            for (int r = 0; r < rows; ++r) {
+                const FeaturesArray *fa = src[start + r];
+                if (fa == nullptr || fa->size() != nCols) {
+                    chunkErrs[static_cast<size_t>(c)] = eValueError;
+                    return;
+                }
+                const float *rowPtr = fa->constData();
+                for (int j = 0; j < nCols; ++j) {
+                    A.coeffRef(r, j) = rowPtr[j];
+                }
+            }
+            Eigen::Map<const Eigen::VectorX<float>> x(wPtr, nCols);
+            Eigen::Map<Eigen::VectorX<float>> b(dst + start, rows);
+            b.noalias() = A * x;
+        }));
+    }
+    for (auto &f : futs) f.waitForFinished();
+    for (int c = 0; c < chunks; ++c) {
+        e = chunkErrs[static_cast<size_t>(c)]; ree;
     }
 
     ERR_RETURN
@@ -469,32 +489,37 @@ Err DiscriminantScoretron::convertScoreCandidatesToFeaturesArrays(
 
     e = ErrorUtils::isNotEmpty(candidateScoresTargetVsDecoy); ree;
 
-    featuresArrayTargetVsDecoy->clear();
-    featuresArrayTargetVsDecoy->reserve(candidateScoresTargetVsDecoy.size());
-
-    const auto trainingLogicBinder = std::bind(
-        extractFeaturesLogic,
-        features,
-        std::placeholders::_1
-    );
-
-    QVector<QVector<QPair<CandidateScoresTarget*, CandidateScoresDecoy*>>> candidateScoresTargetVsDecoyTranched;
-    e = ParallelUtils::trancheVectorForParallelizationInOrder(
-        candidateScoresTargetVsDecoy,
-        std::min(candidateScoresTargetVsDecoy.size(), ParallelUtils::globalThreadPoolThreadCount()),
-        0,
-        &candidateScoresTargetVsDecoyTranched
-        ); ree;
-
-    QFuture<QVector<QPair<FeaturesArrayTargets, FeaturesArrayDecoys>>> futures = QtConcurrent::mapped(
-        candidateScoresTargetVsDecoyTranched,
-        trainingLogicBinder
-        );
-    futures.waitForFinished();
-
-    for (const QVector<QPair<FeaturesArrayTargets, FeaturesArrayDecoys>> &res : futures) {
-        featuresArrayTargetVsDecoy->append(res);
+    const int n = candidateScoresTargetVsDecoy.size();
+    featuresArrayTargetVsDecoy->resize(n);
+    if (n < 4096) {
+        for (int i = 0; i < n; ++i) {
+            const auto &pr = candidateScoresTargetVsDecoy.at(i);
+            (*featuresArrayTargetVsDecoy)[i] = {
+                CandidateScores::selectFeaturesArrayFeatures(pr.first->featuresArray, features),
+                CandidateScores::selectFeaturesArrayFeatures(pr.second->featuresArray, features)
+            };
+        }
+        ERR_RETURN
     }
+
+    const int chunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), n);
+    const int chunkSize = (n + chunks - 1) / chunks;
+    QVector<QFuture<void>> futs;
+    futs.reserve(chunks);
+    const auto *src = candidateScoresTargetVsDecoy.constData();
+    auto *dst = featuresArrayTargetVsDecoy->data();
+    for (int c = 0; c < chunks; ++c) {
+        const int start = c * chunkSize;
+        const int end = std::min(n, start + chunkSize);
+        if (start >= end) break;
+        futs.push_back(QtConcurrent::run([src, dst, &features, start, end]() {
+            for (int i = start; i < end; ++i) {
+                dst[i].first = CandidateScores::selectFeaturesArrayFeatures(src[i].first->featuresArray, features);
+                dst[i].second = CandidateScores::selectFeaturesArrayFeatures(src[i].second->featuresArray, features);
+            }
+        }));
+    }
+    for (auto &f : futs) f.waitForFinished();
 
     ERR_RETURN
 }
