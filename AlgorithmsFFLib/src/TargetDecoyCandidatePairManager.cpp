@@ -202,6 +202,8 @@ Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs(
     e = ErrorUtils::isEqual(fragLibReaderRows->size(), m_targetDecoyCandidatePairs.size()); ree;
     for (int i = 0; i < m_targetDecoyCandidatePairs.size(); i++) {
         m_targetDecoyCandidatePairs[i].setFragLibReaderRowPntr(&(*fragLibReaderRows)[i]);
+        (*fragLibReaderRows)[i].peptideSequenceChargeKey.clear();
+        (*fragLibReaderRows)[i].peptideSequenceChargeKey.squeeze();
     }
 
     filterNullSequences(&m_targetDecoyCandidatePairs);
