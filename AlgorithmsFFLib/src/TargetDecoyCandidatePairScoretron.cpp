@@ -14,7 +14,9 @@
 #include "XICPeakManager.h"
 
 #include <QtConcurrent/QtConcurrent>
+#include <QMutex>
 #include <QSharedPointer>
+#include <QWaitCondition>
 
 #include <algorithm>
 #include <cmath>
@@ -770,6 +772,24 @@ namespace {
         return windowLower <= libraryIonMobility && libraryIonMobility <= windowUpper;
     }
 
+    bool candidateMatchesMsScanInfo(
+        const TargetDecoyCandidatePair *candidate,
+        float mzMin,
+        float mzMax,
+        bool useIonMobilityFilter,
+        const MsScanInfo &msScanInfo
+        ) {
+        if (candidate == nullptr) {
+            return false;
+        }
+        const float precursorMz = candidate->mz(false);
+        if (!(mzMin <= precursorMz && precursorMz <= mzMax)) {
+            return false;
+        }
+        return !useIonMobilityFilter
+            || isLibraryIonMobilityInAcquisitionWindow(candidate, msScanInfo);
+    }
+
     QVector<TargetDecoyCandidatePair*> filterCandidatesForMsScanInfo(
         const QVector<TargetDecoyCandidatePair*> &allCandidates,
         const MsScanInfo &msScanInfo,
@@ -781,29 +801,38 @@ namespace {
         const float mzMax = msScanInfo.precursorTargetMz
                           + (msScanInfo.isoWindowUpper + pythiaParameters.precursorExtractionWindowThomsons);
         const bool useIonMobilityFilter = msScanInfo.ionMobilityDriftTime > 0.0f;
-
         QVector<TargetDecoyCandidatePair*> filteredCandidates;
 
         for (TargetDecoyCandidatePair *candidate : allCandidates) {
-            if (candidate == nullptr) {
+            if (!candidateMatchesMsScanInfo(
+                    candidate,
+                    mzMin,
+                    mzMax,
+                    useIonMobilityFilter,
+                    msScanInfo
+                    )) {
                 continue;
             }
-
-            const float precursorMz = candidate->mz(false);
-            if (!(mzMin <= precursorMz && precursorMz <= mzMax)) {
-                continue;
-            }
-
-            if (useIonMobilityFilter
-                && !isLibraryIonMobilityInAcquisitionWindow(candidate, msScanInfo)) {
-                continue;
-            }
-
             filteredCandidates.push_back(candidate);
         }
 
         return filteredCandidates;
     }
+
+    struct CalculateAdaptiveSliceCountFunctor {
+        typedef int result_type;
+
+        int targetChunkSize;
+        int minChunkSize;
+
+        int operator()(int candidateCount) const {
+            return TargetDecoyCandidatePairScoretronUtils::calculateSliceCount(
+                candidateCount,
+                targetChunkSize,
+                minChunkSize
+                );
+        }
+    };
 
     struct FilterCandidatesForMsScanInfoFunctor {
         typedef QVector<TargetDecoyCandidatePair*> result_type;
@@ -1149,97 +1178,322 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
         clearTargetKeyScoringContextCache();
     }
 
-    QVector<TargetDecoyPairParallelInput> parallelInputs;
-    e = buildParallelInput(
-            features,
-            topNMS2Ions,
-            m_scanTimeMinMax,
-            msCalibratomatic,
-            minPeakCount,
-            useTopNIntegrationsParameter,
-            msScanInfos,
-            weights,
-            targetDecoyCandidateAllPntrs,
-            &parallelInputs
-            ); ree;
-
-    for (TargetDecoyPairParallelInput &parallelInput : parallelInputs) {
-        const bool cachedContextExists
-            = m_targetKeyScoringContextCache.contains(parallelInput.targetKey);
-        const TargetKeyScoringContext *cachedContext = cachedContextExists
-            ? m_targetKeyScoringContextCache.value(parallelInput.targetKey).data()
-            : nullptr;
-        const bool needsMs2IonMobilityIndex = readerHasIonMobility(parallelInput.msReaderPointerAcc)
-            && containsMs2IonMobilityFeature(parallelInput.features);
-        const bool missingRequiredMs2IonMobilityIndex = cachedContext != nullptr
-            && needsMs2IonMobilityIndex
-            && cachedContext->ms2IonMobilityIndex == nullptr;
-        const bool incompatibleCachedContext = cachedContextExists
-            && !cachedTargetKeyContextIsCompatible(
-                parallelInput.msFrameMzTarget,
-                parallelInput.turboXicMS2,
-                cachedContext
-                );
-        if (!cachedContextExists
-            || incompatibleCachedContext
-            || missingRequiredMs2IonMobilityIndex) {
-            auto context = QSharedPointer<TargetKeyScoringContext>::create();
-            e = buildTargetKeyScoringContext(parallelInput, context.data()); ree;
-            m_targetKeyScoringContextCache.insert(parallelInput.targetKey, context);
-        }
-
-        parallelInput.targetKeyContext = m_targetKeyScoringContextCache.value(parallelInput.targetKey).data();
-    }
-
-    QVector<QVector<TargetDecoyPairParallelInput>> parallelInputsTranched;
-    e = ParallelUtils::trancheVectorForParallelization(
-            parallelInputs,
-            threadCount,
-            &parallelInputsTranched
-            ); ree;
-
-    const auto filterEmptyTranchesTerminatorLogic = [](const QVector<TargetDecoyPairParallelInput> &input) {
-        return input.isEmpty();
-    };
-    const auto terminator = std::remove_if(
-        parallelInputsTranched.begin(),
-        parallelInputsTranched.end(),
-        filterEmptyTranchesTerminatorLogic
-        );
-    parallelInputsTranched.erase(terminator, parallelInputsTranched.end());
-
-    e = ErrorUtils::isNotEmpty(parallelInputsTranched); ree;
-
-#define PARALLEL_SCORE2
-#ifdef PARALLEL_SCORE2
-    QFuture<QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>>> futures = QtConcurrent::mapped(
-            parallelInputsTranched,
-            parallelScoreLogic
-            );
-    futures.waitForFinished();
-
-    for (const QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> &results : futures) {
-
-        const QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> &result = results;
-        for (const QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> &r : result) {
-            e = r.first; ree;
-            QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> candidateScoresTargetMz = r.second;
-            candidateScoresPairsVec->append(candidateScoresTargetMz);
-        }
-    }
-#else
-    for(const QVector<TargetDecoyPairParallelInput> &tdppis : parallelInputsTranched) {
-
-        const QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> results = parallelScoreLogic(
-                tdppis
+    const QString inputFilePath = m_msReaderPointerAcc->ptr->filePath();
+    const bool isMzMLPath = inputFilePath.endsWith(QStringLiteral(".mzML"), Qt::CaseInsensitive)
+        || inputFilePath.endsWith(QStringLiteral(".mzML.gz"), Qt::CaseInsensitive);
+    const bool requiresConcurrentIonMobilityReaderAccess
+        = readerHasIonMobility(m_msReaderPointerAcc)
+        && containsMs2IonMobilityFeature(features);
+    if (!isMzMLPath || requiresConcurrentIonMobilityReaderAccess) {
+        QVector<TargetDecoyPairParallelInput> parallelInputs;
+        e = buildParallelInput(
+                features,
+                topNMS2Ions,
+                m_scanTimeMinMax,
+                msCalibratomatic,
+                minPeakCount,
+                useTopNIntegrationsParameter,
+                msScanInfos,
+                weights,
+                targetDecoyCandidateAllPntrs,
+                &parallelInputs
                 ); ree;
 
-        for (const QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> &res : results) {
-            e = res.first; ree;
-            candidateScoresPairsVec->append(res.second);
+        for (TargetDecoyPairParallelInput &parallelInput : parallelInputs) {
+            const bool cachedContextExists
+                = m_targetKeyScoringContextCache.contains(parallelInput.targetKey);
+            const TargetKeyScoringContext *cachedContext = cachedContextExists
+                ? m_targetKeyScoringContextCache.value(parallelInput.targetKey).data()
+                : nullptr;
+            const bool needsMs2IonMobilityIndex = readerHasIonMobility(parallelInput.msReaderPointerAcc)
+                && containsMs2IonMobilityFeature(parallelInput.features);
+            const bool missingRequiredMs2IonMobilityIndex = cachedContext != nullptr
+                && needsMs2IonMobilityIndex
+                && cachedContext->ms2IonMobilityIndex == nullptr;
+            const bool incompatibleCachedContext = cachedContextExists
+                && !cachedTargetKeyContextIsCompatible(
+                    parallelInput.msFrameMzTarget,
+                    parallelInput.turboXicMS2,
+                    cachedContext
+                    );
+            if (!cachedContextExists
+                || incompatibleCachedContext
+                || missingRequiredMs2IonMobilityIndex) {
+                auto context = QSharedPointer<TargetKeyScoringContext>::create();
+                e = buildTargetKeyScoringContext(parallelInput, context.data()); ree;
+                m_targetKeyScoringContextCache.insert(parallelInput.targetKey, context);
+            }
+
+            parallelInput.targetKeyContext = m_targetKeyScoringContextCache.value(parallelInput.targetKey).data();
+        }
+
+        QVector<QVector<TargetDecoyPairParallelInput>> parallelInputsTranched;
+        e = ParallelUtils::trancheVectorForParallelization(
+                parallelInputs,
+                threadCount,
+                &parallelInputsTranched
+                ); ree;
+
+        const auto filterEmptyTranchesTerminatorLogic = [](const QVector<TargetDecoyPairParallelInput> &input) {
+            return input.isEmpty();
+        };
+        const auto terminator = std::remove_if(
+            parallelInputsTranched.begin(),
+            parallelInputsTranched.end(),
+            filterEmptyTranchesTerminatorLogic
+            );
+        parallelInputsTranched.erase(terminator, parallelInputsTranched.end());
+        e = ErrorUtils::isNotEmpty(parallelInputsTranched); ree;
+
+        QFuture<QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>>> futures = QtConcurrent::mapped(
+                parallelInputsTranched,
+                parallelScoreLogic
+                );
+        futures.waitForFinished();
+        for (const auto &results : futures) {
+            for (const auto &result : results) {
+                e = result.first; ree;
+                candidateScoresPairsVec->append(result.second);
+            }
+        }
+        ERR_RETURN
+    }
+
+    e = ErrorUtils::isAboveThreshold(threadCount, 0, ErrorUtilsParam::ExcludeThreshold); ree;
+    e = ErrorUtils::isNotEmpty(msScanInfos); ree;
+
+    const FilterCandidatesForMsScanInfoFunctor filterCandidatesFunctor {
+        targetDecoyCandidateAllPntrs,
+        &m_pythiaParameters
+    };
+    QFuture<QVector<TargetDecoyCandidatePair*>> filteredCandidatesFuture = QtConcurrent::mapped(
+        msScanInfos,
+        filterCandidatesFunctor
+        );
+    filteredCandidatesFuture.waitForFinished();
+
+    QVector<QVector<TargetDecoyCandidatePair*>> filteredCandidatesByScanInfo;
+    filteredCandidatesByScanInfo.reserve(msScanInfos.size());
+    QVector<int> candidateCounts;
+    candidateCounts.reserve(msScanInfos.size());
+    for (int scanInfoIndex = 0; scanInfoIndex < msScanInfos.size(); ++scanInfoIndex) {
+        QVector<TargetDecoyCandidatePair*> filteredCandidates
+            = filteredCandidatesFuture.resultAt(scanInfoIndex);
+        candidateCounts.push_back(filteredCandidates.size());
+        filteredCandidatesByScanInfo.push_back(std::move(filteredCandidates));
+    }
+    filteredCandidatesFuture = QFuture<QVector<TargetDecoyCandidatePair*>>();
+
+    const int totalCandidates = std::accumulate(
+        candidateCounts.begin(),
+        candidateCounts.end(),
+        0
+        );
+    const int targetChunkSize
+        = TargetDecoyCandidatePairScoretronUtils::calculateTargetChunkSize(
+            totalCandidates,
+            threadCount
+            );
+    const int minChunkSize
+        = TargetDecoyCandidatePairScoretronUtils::calculateMinChunkSize(targetChunkSize);
+    const CalculateAdaptiveSliceCountFunctor calculateSliceCountFunctor {
+        targetChunkSize,
+        minChunkSize
+    };
+    QFuture<int> adaptiveSliceCountsFuture = QtConcurrent::mapped(
+        candidateCounts,
+        calculateSliceCountFunctor
+        );
+    adaptiveSliceCountsFuture.waitForFinished();
+    QVector<int> adaptiveSliceCounts;
+    adaptiveSliceCounts.reserve(candidateCounts.size());
+    for (int scanInfoIndex = 0; scanInfoIndex < candidateCounts.size(); ++scanInfoIndex) {
+        adaptiveSliceCounts.push_back(adaptiveSliceCountsFuture.resultAt(scanInfoIndex));
+    }
+    logAdaptiveChunkingIfVerbose(
+        m_pythiaParameters.verbosity,
+        "Main scoring chunking",
+        threadCount,
+        candidateCounts,
+        adaptiveSliceCounts
+        );
+
+    struct PreparedWindow {
+        Err error = eNoError;
+        QVector<TargetDecoyPairParallelInput> inputs;
+        QSharedPointer<TargetKeyScoringContext> context;
+    };
+    using ChunkResults = QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>>;
+    struct ActiveWindow {
+        int index = -1;
+        QFuture<PreparedWindow> setupFuture;
+        bool setupDispatched = false;
+        bool scoringDispatched = false;
+        QSharedPointer<PreparedWindow> prepared;
+        QVector<QFuture<ChunkResults>> scoreFutures;
+    };
+
+    const int configuredWindowCap = m_pythiaParameters.maxScoringWindowsInFlight;
+    const int windowCap = configuredWindowCap == -1
+        ? msScanInfos.size()
+        : std::max(1, configuredWindowCap == 0 ? threadCount : configuredWindowCap);
+
+    // This path keeps contexts window-scoped instead of retaining them across calls.
+    for (const MsScanInfo &msScanInfo : msScanInfos) {
+        m_targetKeyScoringContextCache.remove(msScanInfo.targetKey());
+    }
+
+    QVector<int> flatChunkOffsets;
+    flatChunkOffsets.reserve(msScanInfos.size());
+    int totalChunkCount = 0;
+    for (int scanInfoIndex = 0; scanInfoIndex < msScanInfos.size(); ++scanInfoIndex) {
+        flatChunkOffsets.push_back(totalChunkCount);
+        totalChunkCount += adaptiveSliceCounts.value(scanInfoIndex, 1);
+    }
+    QVector<ChunkResults> resultsByFlatChunk(totalChunkCount);
+    QVector<Err> setupErrors(msScanInfos.size(), eNoError);
+    QVector<ActiveWindow> activeWindows;
+    activeWindows.reserve(std::min(windowCap, msScanInfos.size()));
+    int nextWindowIndex = 0;
+
+    QMutex completionMutex;
+    QWaitCondition completionCondition;
+    const auto notifyCompletion = [&]() {
+        QMutexLocker locker(&completionMutex);
+        completionCondition.wakeAll();
+    };
+
+    const auto launchWindowSetup = [&](int scanInfoIndex) {
+        const MsScanInfo msScanInfo = msScanInfos.at(scanInfoIndex);
+        const int candidateSliceCount = adaptiveSliceCounts.value(scanInfoIndex, 1);
+        QVector<TargetDecoyCandidatePair*> filteredCandidates
+            = std::move(filteredCandidatesByScanInfo[scanInfoIndex]);
+        ActiveWindow activeWindow;
+        activeWindow.index = scanInfoIndex;
+        activeWindow.setupFuture = QtConcurrent::run([&, msScanInfo, candidateSliceCount,
+                                                       filteredCandidates = std::move(filteredCandidates),
+                                                       notifyCompletion]() mutable {
+            PreparedWindow prepared;
+
+            TargetDecoyPairParallelInput baseInput;
+            baseInput.topNMs2Ions = topNMS2Ions;
+            baseInput.targetKey = msScanInfo.targetKey();
+            baseInput.msScanInfo = msScanInfo;
+            baseInput.msCalibratomatic = msCalibratomatic;
+            baseInput.pythiaParameters = m_pythiaParameters;
+            baseInput.scanTimeMinMax = m_scanTimeMinMax;
+            baseInput.diaTargetFrame = m_diaTargetFrames.value(baseInput.targetKey);
+            baseInput.turboXicMS1 = m_turboXICMS1;
+            baseInput.minPeakCount = minPeakCount;
+            baseInput.averagineTable = m_averagineTable;
+            baseInput.msFrameMS1 = m_msFrameMS1;
+            baseInput.weights = weights;
+            baseInput.features = features;
+            baseInput.useTopNIntegrationsParameter = useTopNIntegrationsParameter;
+            baseInput.useAdaptiveIonMobilityCentering = m_useAdaptiveIonMobilityCentering;
+            baseInput.msReaderPointerAcc = m_msReaderPointerAcc;
+            baseInput.scanNumberVsScanTime = m_scanNumberVsScanTime;
+            baseInput.targetDecoyPointers = std::move(filteredCandidates);
+
+            if (!m_msReaderPointerAcc->useLazyLoading()) {
+                prepared.error = ErrorUtils::contains(
+                    baseInput.targetKey,
+                    m_mzTargetKeyVsMsFramePntr
+                    );
+                if (prepared.error != eNoError) {
+                    notifyCompletion();
+                    return prepared;
+                }
+                baseInput.msFrameMzTarget = m_mzTargetKeyVsMsFramePntr.value(baseInput.targetKey);
+            }
+
+            prepared.context = QSharedPointer<TargetKeyScoringContext>::create();
+            prepared.error = buildTargetKeyScoringContext(baseInput, prepared.context.data());
+            if (prepared.error == eNoError) {
+                baseInput.targetKeyContext = prepared.context.data();
+                prepared.inputs.reserve(candidateSliceCount);
+                for (int sliceIndex = 0; sliceIndex < candidateSliceCount; ++sliceIndex) {
+                    TargetDecoyPairParallelInput input = baseInput;
+                    input.candidateSliceCount = candidateSliceCount;
+                    input.candidateSliceIndex = sliceIndex;
+                    prepared.inputs.push_back(input);
+                }
+            }
+            notifyCompletion();
+            return prepared;
+        });
+        activeWindows.push_back(activeWindow);
+    };
+
+    while (nextWindowIndex < msScanInfos.size() || !activeWindows.isEmpty()) {
+        while (nextWindowIndex < msScanInfos.size() && activeWindows.size() < windowCap) {
+            launchWindowSetup(nextWindowIndex++);
+        }
+
+        bool madeProgress = false;
+        for (int activeIndex = activeWindows.size() - 1; activeIndex >= 0; --activeIndex) {
+            ActiveWindow &activeWindow = activeWindows[activeIndex];
+            if (!activeWindow.setupDispatched && activeWindow.setupFuture.isFinished()) {
+                activeWindow.setupDispatched = true;
+                activeWindow.prepared = QSharedPointer<PreparedWindow>::create(activeWindow.setupFuture.result());
+                setupErrors[activeWindow.index] = activeWindow.prepared->error;
+                if (activeWindow.prepared->error == eNoError) {
+                    activeWindow.scoreFutures.reserve(activeWindow.prepared->inputs.size());
+                    for (const TargetDecoyPairParallelInput &input : activeWindow.prepared->inputs) {
+                        const QSharedPointer<PreparedWindow> prepared = activeWindow.prepared;
+                        activeWindow.scoreFutures.push_back(QtConcurrent::run([prepared, input, notifyCompletion]() {
+                            ChunkResults results = parallelScoreLogic(
+                                QVector<TargetDecoyPairParallelInput>{input}
+                                );
+                            notifyCompletion();
+                            return results;
+                        }));
+                    }
+                }
+                activeWindow.scoringDispatched = true;
+                madeProgress = true;
+            }
+
+            if (activeWindow.scoringDispatched) {
+                bool allScoresFinished = true;
+                for (const auto &scoreFuture : activeWindow.scoreFutures) {
+                    if (!scoreFuture.isFinished()) {
+                        allScoresFinished = false;
+                        break;
+                    }
+                }
+                if (allScoresFinished) {
+                    const int flatChunkOffset = flatChunkOffsets.at(activeWindow.index);
+                    for (int chunkIndex = 0; chunkIndex < activeWindow.scoreFutures.size(); ++chunkIndex) {
+                        resultsByFlatChunk[flatChunkOffset + chunkIndex]
+                            = activeWindow.scoreFutures.at(chunkIndex).result();
+                    }
+                    activeWindows.removeAt(activeIndex);
+                    madeProgress = true;
+                }
+            }
+        }
+
+        if (!madeProgress && !activeWindows.isEmpty()) {
+            QMutexLocker locker(&completionMutex);
+            completionCondition.wait(&completionMutex, 25);
         }
     }
-#endif
+
+    for (int scanInfoIndex = 0; scanInfoIndex < setupErrors.size(); ++scanInfoIndex) {
+        e = setupErrors.at(scanInfoIndex); ree;
+    }
+    // Match the prior round-robin tranche flattening so score-vector ordering
+    // remains stable for downstream consumers.
+    for (int trancheIndex = 0; trancheIndex < threadCount; ++trancheIndex) {
+        for (int chunkIndex = trancheIndex; chunkIndex < resultsByFlatChunk.size(); chunkIndex += threadCount) {
+            const ChunkResults &chunkResults = resultsByFlatChunk.at(chunkIndex);
+            for (const auto &result : chunkResults) {
+                e = result.first; ree;
+                candidateScoresPairsVec->append(result.second);
+            }
+        }
+    }
 
     ERR_RETURN
 }
