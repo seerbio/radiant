@@ -12,6 +12,8 @@
 #include "TargetDecoyCandidatePair.h"
 
 #include <array>
+#include <cstddef>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -155,6 +157,60 @@ QPair<Err, CandidateClassifier *> FDRCLassifierNeuralNet::trainSingleNeuralNet(
             verbosity,
             m_shuffleEachEpoch
             );
+    if (!trainingCompletedNoErrors) {
+        delete candidateClassifier;
+        return {eError, nullptr};
+    }
+
+    return {eNoError, candidateClassifier};
+}
+
+QPair<Err, CandidateClassifier *> FDRCLassifierNeuralNet::trainSingleNeuralNetFlat(
+        const std::vector<float> &xFlat,
+        const std::vector<float> &yFlat,
+        int64_t numRows,
+        int inputSize,
+        int seed,
+        int bag,
+        int verbosity
+        ) const {
+
+    ERR_INIT
+
+    e = ErrorUtils::isTrue(m_isInit);
+    if (e) {
+        return {e, nullptr};
+    }
+    const bool shapeIsValid
+        = numRows > 0
+       && inputSize > 0
+       && static_cast<std::uint64_t>(numRows)
+            <= std::numeric_limits<std::size_t>::max() / static_cast<std::size_t>(inputSize)
+       && xFlat.size() == static_cast<std::size_t>(numRows) * static_cast<std::size_t>(inputSize)
+       && yFlat.size() == static_cast<std::size_t>(numRows);
+    e = ErrorUtils::isTrue(shapeIsValid);
+    if (e) {
+        return {e, nullptr};
+    }
+    e = ErrorUtils::isTrue(bag >= 0 && bag < m_baggingSize);
+    if (e) {
+        return {e, nullptr};
+    }
+
+    auto *candidateClassifier = new CandidateClassifier();
+    const bool trainingCompletedNoErrors = candidateClassifier->trainCandidateClassifierFlat(
+        xFlat.data(),
+        yFlat.data(),
+        numRows,
+        inputSize,
+        m_epochs,
+        m_batchSize,
+        m_learningRate,
+        bag + S_GLOBAL_SETTINGS.NUMBER_OF_THE_BEAST + seed,
+        m_nodesFraction,
+        m_focalLossGamma,
+        verbosity,
+        m_shuffleEachEpoch);
     if (!trainingCompletedNoErrors) {
         delete candidateClassifier;
         return {eError, nullptr};
@@ -319,6 +375,52 @@ Err FDRCLassifierNeuralNet::predictBaggedClassifiers(
     const QVector<double> vD = EigenUtils::convertEigenVectorToQVector(predictionsSum);
 
     *meanPredictions = QVector<float>(vD.begin(), vD.end());
+
+    ERR_RETURN
+}
+
+Err FDRCLassifierNeuralNet::predictBaggedClassifiersFlat(
+        const std::vector<float> &xFlat,
+        int64_t numRows,
+        int inputSize,
+        QVector<float> *meanPredictions
+        ) {
+
+    ERR_INIT
+    e = ErrorUtils::isNotEmpty(m_candidateClassifiers); ree;
+    e = ErrorUtils::isTrue(
+        numRows > 0
+            && numRows <= std::numeric_limits<int>::max()
+            && inputSize > 0
+            && static_cast<std::uint64_t>(numRows)
+                <= std::numeric_limits<std::size_t>::max() / static_cast<std::size_t>(inputSize)
+            && xFlat.size() == static_cast<std::size_t>(numRows) * static_cast<std::size_t>(inputSize)
+            && meanPredictions != nullptr
+        ); ree;
+
+    std::vector<double> predictionsSum(static_cast<size_t>(numRows), 0.0);
+    for (const CandidateClassifier *candidateClassifier : m_candidateClassifiers) {
+        QVector<float> predictions;
+        const bool predictionOK = candidateClassifier->predictFlat(
+            xFlat.data(),
+            numRows,
+            inputSize,
+            &predictions);
+        e = ErrorUtils::isTrue(predictionOK); ree;
+        e = ErrorUtils::isEqual(predictions.size(), static_cast<int>(numRows)); ree;
+        const float *predictionData = predictions.constData();
+        for (int64_t i = 0; i < numRows; ++i) {
+            predictionsSum[static_cast<size_t>(i)] += static_cast<double>(predictionData[i]);
+        }
+    }
+
+    meanPredictions->resize(static_cast<int>(numRows));
+    float *meanPredictionData = meanPredictions->data();
+    const double baggingSize = static_cast<double>(m_baggingSize);
+    for (int64_t i = 0; i < numRows; ++i) {
+        meanPredictionData[i] = static_cast<float>(
+            predictionsSum[static_cast<size_t>(i)] / baggingSize);
+    }
 
     ERR_RETURN
 }

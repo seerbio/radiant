@@ -10,6 +10,9 @@
 #include <QScopedPointer>
 #include <QVector>
 
+#include <cstdint>
+
+class FDRCLassifierNeuralNet;
 
 class PYTORCHLIB_EXPORTS CandidateClassifier {
 
@@ -60,6 +63,30 @@ public:
             ) const;
 
 private:
+
+    friend class FDRCLassifierNeuralNet;
+
+    [[nodiscard]] bool trainCandidateClassifierFlat(
+            const float *xFlat,
+            const float *yFlat,
+            int64_t numRows,
+            int inputSize,
+            int epochsMax,
+            int batchSize,
+            double learningRate,
+            int seed,
+            double nodeFraction,
+            float focalLossGamma,
+            int verbosity,
+            bool shuffleEachEpoch = false
+            ) const;
+
+    bool predictFlat(
+            const float *xFlat,
+            int64_t numRows,
+            int inputSize,
+            QVector<float> *predictions
+            ) const;
 
     Q_DISABLE_COPY(CandidateClassifier) class Private;
     const QScopedPointer<Private> d_ptr;
