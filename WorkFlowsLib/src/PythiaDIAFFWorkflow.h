@@ -145,7 +145,6 @@ private:
     QHash<TargetDecoyCandidatePair*, bool> m_entered;
 
 	QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> m_candidateScorePairs;
-	QMap<PeptideSequenceWithModsChargeAndTargetKey , QPair<CandidateScoresTarget*, CandidateScoresDecoy*>> m_peptideKeyVsTargetDecoyCandidateScoresPntrs;
 
     PythiaParameters m_pythiaParameters;
     QString m_fragLibUri;

@@ -146,7 +146,8 @@ namespace {
         e = ErrorUtils::isFalse(candidateScoresTargetsAndDecoys->isEmpty()); ree;
 
         const auto terminatorLogic = [minMs2FragCount](CandidateScores *cs) {
-            return cs->featuresArray[CosineSimSum100] < static_cast<float>(minMs2FragCount);
+            return cs->featuresArray.isEmpty()
+                || cs->featuresArray[CosineSimSum100] < static_cast<float>(minMs2FragCount);
         };
         const auto terminator = std::remove_if(
         	candidateScoresTargetsAndDecoys->begin(),
@@ -234,10 +235,13 @@ namespace {
         e = ErrorUtils::isNotEmpty(candidateScoreses); ree;
 
         for (CandidateScores *csOG : candidateScoreses) {
+            if (csOG->featuresArray.isEmpty()) {
+                continue;
+            }
 
             for (const CandidateScores *csAlt : candidateScoreses) {
 
-                if (csOG == csAlt) {
+                if (csOG == csAlt || csAlt->featuresArray.isEmpty()) {
                     continue;
                 }
 

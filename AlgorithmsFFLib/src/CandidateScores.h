@@ -349,9 +349,6 @@ public:
     QVector<float> integrations;
 	QVector<QString> ionLabels;
 
-    PeptideSequenceWithModsChargeAndTargetKey peptideSequenceWithModsChargeAndTargetKey;
-
-
     /**
     * @brief Initializes the features array with default values.
     */

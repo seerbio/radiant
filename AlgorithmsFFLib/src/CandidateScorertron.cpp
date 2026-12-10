@@ -708,12 +708,7 @@ Err CandidateScorertron::calculateScores(
     }
 
     candidateScores->targetDecoyCandidatePair = targetDecoyCandidatePair;
-    candidateScores->initFeaturesArray();
     candidateScores->targetKey = m_mzTargetKey;
-    candidateScores->proteinGroup = targetDecoyCandidatePair->proteinGroups();
-
-    //Note, target key must be set before peptideSequenceWithModsChargeAndTargetKey
-    candidateScores->peptideSequenceWithModsChargeAndTargetKey = buildPeptideSequenceWithModsChargeAndTargetKey(candidateScores);
 
     FrameIndex frameIndexPredictedMin;
     FrameIndex frameIndexPredictedMax;

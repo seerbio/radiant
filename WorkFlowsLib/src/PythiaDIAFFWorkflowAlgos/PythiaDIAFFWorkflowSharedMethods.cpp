@@ -307,20 +307,23 @@ Err PythiaDIAFFWorkflowSharedMethods::buildCandidateScoresPtrs(
 }
 
 void PythiaDIAFFWorkflowSharedMethods::sortCandidatePointersDiscScoreDesc(QVector<CandidateScores*> *candidateScoresPntrs) {
-    std::sort(candidateScoresPntrs->begin(), candidateScoresPntrs->end(), [](const CandidateScores *l, const CandidateScores *r){
+    auto feat = [](const CandidateScores *cs, Features f) -> float {
+        return cs->featuresArray.isEmpty() ? 0.0f : cs->featuresArray[f];
+    };
+    std::sort(candidateScoresPntrs->begin(), candidateScoresPntrs->end(), [&feat](const CandidateScores *l, const CandidateScores *r){
 
         if (MathUtils::tSame(l->discriminantScore, r->discriminantScore, S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
 
-            if (MathUtils::tSame(l->featuresArray[CosineSimSum100], r->featuresArray[CosineSimSum100], S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
+            if (MathUtils::tSame(feat(l, CosineSimSum100), feat(r, CosineSimSum100), S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
 
-                if (MathUtils::tSame(l->featuresArray[CosineSimSpectrumOverTime], r->featuresArray[CosineSimSpectrumOverTime], S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
+                if (MathUtils::tSame(feat(l, CosineSimSpectrumOverTime), feat(r, CosineSimSpectrumOverTime), S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
                     return l->isDecoy > r->isDecoy;
                 }
 
-                return l->featuresArray[CosineSimSpectrumOverTime] > r->featuresArray[CosineSimSpectrumOverTime];
+                return feat(l, CosineSimSpectrumOverTime) > feat(r, CosineSimSpectrumOverTime);
             }
 
-            return l->featuresArray[CosineSimSum100] > r->featuresArray[CosineSimSum100];
+            return feat(l, CosineSimSum100) > feat(r, CosineSimSum100);
         }
 
         return l->discriminantScore > r->discriminantScore;
@@ -474,7 +477,16 @@ Err PythiaDIAFFWorkflowSharedMethods::processBatch(
         targetDecoyCandidateScorePairsPntrs.begin(),
         targetDecoyCandidateScorePairsPntrs.end(),
         [](const QPair<CandidateScoresTarget*, CandidateScoresDecoy*> &l, const QPair<CandidateScoresTarget*, CandidateScoresDecoy*> &r) {
-            return l.first->peptideSequenceWithModsChargeAndTargetKey < r.first->peptideSequenceWithModsChargeAndTargetKey;
+            const auto *lp = l.first->targetDecoyCandidatePair;
+            const auto *rp = r.first->targetDecoyCandidatePair;
+            const int pepCmp = QString::compare(lp->peptideStringWithMods(), rp->peptideStringWithMods());
+            if (pepCmp != 0) {
+                return pepCmp < 0;
+            }
+            if (lp->charge() != rp->charge()) {
+                return lp->charge() < rp->charge();
+            }
+            return l.first->targetKey < r.first->targetKey;
         });
 
     QVector<QPair<FeaturesArrayTargets, FeaturesArrayDecoys>> featuresArrayTargetVsDecoy;

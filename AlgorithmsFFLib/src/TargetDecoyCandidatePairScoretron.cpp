@@ -1002,8 +1002,10 @@ namespace {
                         ); rree;
 
                 if (
-                    MathUtils::tZero(candidateScoresTarget.featuresArray[CosineSimSum100])
-                    && MathUtils::tZero(candidateScoresDecoy.featuresArray[CosineSimSum100])
+                    (candidateScoresTarget.featuresArray.isEmpty()
+                     || MathUtils::tZero(candidateScoresTarget.featuresArray[CosineSimSum100]))
+                    && (candidateScoresDecoy.featuresArray.isEmpty()
+                        || MathUtils::tZero(candidateScoresDecoy.featuresArray[CosineSimSum100]))
                     ) {
                     zeroTargetDecoyScorePairs++;
                     continue;

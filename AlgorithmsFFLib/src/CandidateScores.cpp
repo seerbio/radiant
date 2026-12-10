@@ -13,21 +13,17 @@ void CandidateScores::initFeaturesArray() {
 }
 
 QVector<float> CandidateScores::selectFeaturesArrayFeatures(const QVector<Features> &enumFeatures) {
-
-    QVector<float> selectedFeatures(enumFeatures.size());
-
-    for (int i = 0; i < enumFeatures.size(); i++) {
-        selectedFeatures[i] = featuresArray[enumFeatures.at(i)];
-    }
-
-    return selectedFeatures;
+    return selectFeaturesArrayFeatures(featuresArray, enumFeatures);
 }
 
 QVector<float> CandidateScores::selectFeaturesArrayFeatures(
         const QVector<float> &featureArray,
         const QVector<Features> &enumFeatures
         ) {
-    QVector<float> selectedFeatures(enumFeatures.size());
+    QVector<float> selectedFeatures(enumFeatures.size(), 0.0f);
+    if (featureArray.isEmpty()) {
+        return selectedFeatures;
+    }
 
     for (int i = 0; i < enumFeatures.size(); i++) {
         selectedFeatures[i] = featureArray[enumFeatures.at(i)];

@@ -32,6 +32,9 @@ struct Candidate {
 };
 
 bool isNoPeakPlaceholder(const CandidateScores &scores) {
+    if (scores.scanNumber == -1 && scores.integrations.isEmpty() && scores.featuresArray.isEmpty()) {
+        return true;
+    }
     if (scores.scanNumber != -1 || !scores.integrations.isEmpty()
         || scores.featuresArray.size() != FeaturesSize
         || scores.featuresArray.at(CosineSimSum100) != 0.0f) {
