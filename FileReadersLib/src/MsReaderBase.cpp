@@ -190,19 +190,20 @@ Err MsReaderBase::getScanPoints(
 
     ERR_INIT
 
-    for (auto it = m_scanPoints.begin(); it != m_scanPoints.end(); it++) {
-
+    auto itInfo = m_msScanInfo.constBegin();
+    const auto endInfo = m_msScanInfo.constEnd();
+    for (auto it = m_scanPoints.begin(); it != m_scanPoints.end(); ++it) {
         const ScanNumber scanNumber = it.key();
-        ScanPoints *scanPointsVec = &it.value();
-
-        MsScanInfo msScanInfo;
-        e = getMsScanInfo(scanNumber, &msScanInfo); ree
-
-        if (msScanInfo.msLevel != msLevel) {
+        while (itInfo != endInfo && itInfo.key() < scanNumber) {
+            ++itInfo;
+        }
+        if (itInfo == endInfo || itInfo.key() != scanNumber) {
+            e = ErrorUtils::contains(scanNumber, m_msScanInfo); ree;
+        }
+        if (itInfo.value().msLevel != msLevel) {
             continue;
         }
-
-        scanPoints->insert(scanNumber, scanPointsVec);
+        scanPoints->insert(scanNumber, &it.value());
     }
 
     ERR_RETURN;
@@ -225,19 +226,23 @@ Err MsReaderBase::collateMS2MzTargetFrames(
 
     e = ErrorUtils::isNotEmpty(m_msScanInfo); ree;
     e = ErrorUtils::isNotEmpty(m_scanPoints); ree;
-//    e = ErrorUtils::isTrue(isDIA()); ree;
 
-    const int msLevel = 2;
-    const QMap<ScanNumber, MsScanInfo> tandemScanInfos = getMsScanInfos(msLevel);
-
-    for (auto it = tandemScanInfos.begin(); it != tandemScanInfos.end(); it++) {
-
-        const ScanNumber scanNumber = it.key();
-        const MsScanInfo msScanInfo = it.value();
-
-        QPair<Err, ScanPoints*> scanPointsResult = getScanPoints(scanNumber);
-        e = scanPointsResult.first; ree;
-        (*diaTargetFrame)[msScanInfo.targetKey()].insert(scanNumber, scanPointsResult.second);
+    constexpr int msLevel = 2;
+    auto itPts = m_scanPoints.begin();
+    const auto endPts = m_scanPoints.end();
+    for (auto itInfo = m_msScanInfo.constBegin(); itInfo != m_msScanInfo.constEnd(); ++itInfo) {
+        const MsScanInfo &msScanInfo = itInfo.value();
+        if (msScanInfo.msLevel != msLevel) {
+            continue;
+        }
+        const ScanNumber scanNumber = itInfo.key();
+        while (itPts != endPts && itPts.key() < scanNumber) {
+            ++itPts;
+        }
+        if (itPts == endPts || itPts.key() != scanNumber) {
+            e = ErrorUtils::contains(scanNumber, m_scanPoints); ree;
+        }
+        (*diaTargetFrame)[msScanInfo.targetKey()].insert(scanNumber, &itPts.value());
     }
 
     qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "DIA Target Frames Count:" << diaTargetFrame->size();
