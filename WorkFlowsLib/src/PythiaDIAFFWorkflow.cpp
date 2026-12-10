@@ -361,48 +361,400 @@ namespace {
         ) {
         ERR_INIT
 
+        // Match ParquetReader::write: an empty result set is an error.
+        e = ErrorUtils::isNotEmpty(candidateScoresPntrs); ree;
+
+        QString resultsFilePath = msDataFilePath + S_GLOBAL_SETTINGS.DOT_RADIANT_DIA_FILE_EXTENSION;
+        if (!outputFolderPath.isEmpty()) {
+            const QFileInfo fileInfo(resultsFilePath);
+            resultsFilePath = outputFolderPath + fileInfo.fileName();
+        }
+
         if (writeShortReport) {
-
-            QVector<CandidateScoresReaderRowTrunc> candidateScoreReaderRows;
-            std::transform(
-                    candidateScoresPntrs.begin(),
-                    candidateScoresPntrs.end(),
-                    std::back_inserter(candidateScoreReaderRows),
-                    [includeIonMobility](const CandidateScores *cs){
-                        return CandidateScoresReaderRowTrunc::buildCandidateScoresReaderRow(cs, includeIonMobility);
+            const int n = candidateScoresPntrs.size();
+            QVector<CandidateScoresReaderRowTrunc> candidateScoreReaderRows(n);
+            const int chunks = std::min(n, ParallelUtils::globalThreadPoolThreadCount());
+            const int chunkSize = std::max(1, (n + chunks - 1) / chunks);
+            QVector<QFuture<void>> futs;
+            futs.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(n, start + chunkSize);
+                if (start >= end) break;
+                futs.push_back(QtConcurrent::run([&candidateScoresPntrs, &candidateScoreReaderRows, includeIonMobility, start, end]() {
+                    for (int i = start; i < end; ++i) {
+                        candidateScoreReaderRows[i] = CandidateScoresReaderRowTrunc::buildCandidateScoresReaderRow(
+                            candidateScoresPntrs.at(i), includeIonMobility);
                     }
-                    );
-
-            QString resultsFilePath = msDataFilePath + S_GLOBAL_SETTINGS.DOT_RADIANT_DIA_FILE_EXTENSION;
-
-            if (!outputFolderPath.isEmpty()) {
-                const QFileInfo fileInfo(resultsFilePath);
-                const QString msDataFileName = fileInfo.fileName();
-                resultsFilePath = outputFolderPath + msDataFileName;
+                }));
             }
+            for (auto &f : futs) f.waitForFinished();
             e = ParquetReader::write(candidateScoreReaderRows, resultsFilePath); ree;
-
             ERR_RETURN
         }
 
-        QVector<CandidateScoresReaderRow> candidateScoreReaderRows;
-        std::transform(
-                candidateScoresPntrs.begin(),
-                candidateScoresPntrs.end(),
-                std::back_inserter(candidateScoreReaderRows),
-                [includeIonMobility](const CandidateScores *cs){
-                    return CandidateScoresReaderRow::buildCandidateScoresReaderRow(cs, includeIonMobility);
-                }
-                );
+        using namespace CandidateScoresReaderRowNamespace;
+        const int n = candidateScoresPntrs.size();
+        const std::size_t un = static_cast<std::size_t>(n);
 
-        QString resultsFilePath = msDataFilePath + S_GLOBAL_SETTINGS.DOT_RADIANT_DIA_FILE_EXTENSION;
-
-        if (!outputFolderPath.isEmpty()) {
-            const QFileInfo fileInfo(resultsFilePath);
-            const QString msDataFileName = fileInfo.fileName();
-            resultsFilePath = outputFolderPath + msDataFileName;
+        // Precompute per-row ms2Searched (12 floats) & decoy-mutated peptide string in parallel across all threads.
+        std::vector<std::array<float, 12>> mzSearchedRows(un);
+        std::vector<std::string> pepWithModsUtf8(un);
+        {
+            const int chunks = std::min(n, ParallelUtils::globalThreadPoolThreadCount());
+            const int chunkSize = std::max(1, (n + chunks - 1) / chunks);
+            QVector<QFuture<void>> futs;
+            futs.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(n, start + chunkSize);
+                if (start >= end) break;
+                futs.push_back(QtConcurrent::run([&candidateScoresPntrs, &mzSearchedRows, &pepWithModsUtf8, start, end]() {
+                    for (int i = start; i < end; ++i) {
+                        const CandidateScores *cs = candidateScoresPntrs.at(i);
+                        auto &arr = mzSearchedRows[static_cast<std::size_t>(i)];
+                        arr.fill(-1.0f);
+                        const QVector<MS2Ion> ms2Ions = cs->isDecoy
+                            ? cs->targetDecoyCandidatePair->ms2IonsDecoy()
+                            : cs->targetDecoyCandidatePair->ms2IonsTarget();
+                        const int lim = std::min(12, ms2Ions.size());
+                        for (int k = 0; k < lim; ++k) {
+                            arr[static_cast<std::size_t>(k)] = ms2Ions.at(k).mz;
+                        }
+                        const PeptideStringWithMods origin = cs->targetDecoyCandidatePair->peptideStringWithMods();
+                        const QString reported = cs->isDecoy
+                            ? AminoAcids::mutatePenultimatePeptideResidues(origin)
+                            : origin;
+                        const QByteArray u = reported.toUtf8();
+                        pepWithModsUtf8[static_cast<std::size_t>(i)].assign(u.constData(), static_cast<std::size_t>(u.size()));
+                    }
+                }));
+            }
+            for (auto &f : futs) f.waitForFinished();
         }
-        e = ParquetReader::write(candidateScoreReaderRows, resultsFilePath); ree;
+
+        // Define feature-indexed float columns matching CandidateScoresReaderRow::map()
+        struct FeatColSpec { QString name; Features feat; bool imOnly; };
+        const std::vector<FeatColSpec> featCols = {
+            {COS_SIM_SUM_100, CosineSimSum100, false},
+            {COS_SIM_SUM_100_GREATER_80, CosineSimSum100GreaterThan80, false},
+            {ALL_MAX_IND_CNT, AllignedMaxIndexesCount, false},
+            {COS_SIM_SUM_MS1_100, CosineSim100MS1, false},
+            {COS_SIM_SPEC_CUBED, CosineSimSpectrumCubed, false},
+            {KL_DIV_SPEC_CUBE_RT, KlDivSpectrumCubeRoot, false},
+            {COS_SIM_SUM_45, CosineSimSum45, false},
+            {COS_SIM_SUM_TOP_6, CosineSimSumTop, false},
+            {COS_SIM_SUM_BOTTOM_6, CosineSimSumBottom, false},
+            {TOP_BOTTOM_RATIO, TopBottomRatio, false},
+            {TOP_BOTTOME_RATIO_NORM, TopBottomRatioNorm, false},
+            {CHARGE, Charge, false},
+            {MASS, Mass, false},
+            {SCAN_TIME_DELTA, ScanTimeDelta, false},
+            {SCAN_TIME_PD, ScanTimePd, false},
+            {SCAN_ION_CNT, ScanIonCount, false},
+            {MZ_NORM, MzNorm, false},
+            {KL_DIV_SPEC, KlDivSpectrum, false},
+            {COSINE_SIM_SPEC, CosineSimSpectrum, false},
+            {COSINE_SIM_SUM_MS1_45, CosineSim45MS1, false},
+            {COSINE_SIM_SUM_MS1_PRE_MONO, CosineSim100MS1PreMono, false},
+            {COSINE_SIM_SUM_MS1_ISO_1, CosineSim100MS1Iso1, false},
+            {COSINE_SIM_SUM_MS1_ISO_2, CosineSim100MS1Iso2, false},
+            {PEP_LEN_NORM, PeptideLengthNorm, false},
+            {SCAN_TIME_PRED, ScanTimePredicted, false},
+            {THEO_FRAG_CNT, TheoFragmentCount, false},
+            {TOT_INT_LOG, TotalIntensityLog, false},
+            {PEAK_RATIO_1, PeakShapeRatio1, false},
+            {PEAK_RATIO_2, PeakShapeRatio2, false},
+            {PEAK_RATIO_3, PeakShapeRatio3, false},
+            {SHADOW_COSINE_SIM_SUM, ShadowsCosineSimSum, false},
+            {IRT_PRED, IRTPredicted, false},
+            {ION_MOBILITY_DELTA, IonMobilityDelta, true},
+            {ION_MOBILITY_DELTA_ABS, IonMobilityDeltaAbs, true},
+            {ION_MOBILITY_PD_ABS, IonMobilityPdAbs, true},
+            {MS2_ION_MOBILITY_WEIGHTED_DELTA, Ms2IonMobilityWeightedDelta, true},
+            {MS2_ION_MOBILITY_WEIGHTED_DELTA_ABS, Ms2IonMobilityWeightedDeltaAbs, true},
+            {MS2_ION_MOBILITY_APEX_DELTA_ABS_MEAN, Ms2IonMobilityApexDeltaAbsMean, true},
+            {MS2_ION_MOBILITY_APEX_DELTA_ABS_STDEV, Ms2IonMobilityApexDeltaAbsStDev, true},
+            {MS2_ION_MOBILITY_MATCHED_ION_FRACTION, Ms2IonMobilityMatchedIonFraction, true},
+            {MS2_ION_MOBILITY_MATCHED_ION_FRACTION_WEIGHTED, Ms2IonMobilityMatchedIonFractionWeighted, true},
+            {MS2_ION_MOBILITY_MATCHED_TOP3_ION_FRACTION, Ms2IonMobilityMatchedTop3IonFraction, true},
+            {MS2_ION_MOBILITY_FWHM_MEAN, Ms2IonMobilityFwhmMean, true},
+            {MS2_ION_MOBILITY_FWHM_STDEV, Ms2IonMobilityFwhmStDev, true},
+            {COS_SIM_ANCH_1, CosineSimToAnchor1, false}, {COS_SIM_ANCH_2, CosineSimToAnchor2, false},
+            {COS_SIM_ANCH_3, CosineSimToAnchor3, false}, {COS_SIM_ANCH_4, CosineSimToAnchor4, false},
+            {COS_SIM_ANCH_5, CosineSimToAnchor5, false}, {COS_SIM_ANCH_6, CosineSimToAnchor6, false},
+            {COS_SIM_ANCH_7, CosineSimToAnchor7, false}, {COS_SIM_ANCH_8, CosineSimToAnchor8, false},
+            {COS_SIM_ANCH_9, CosineSimToAnchor9, false}, {COS_SIM_ANCH_10, CosineSimToAnchor10, false},
+            {COS_SIM_ANCH_11, CosineSimToAnchor11, false}, {COS_SIM_ANCH_12, CosineSimToAnchor12, false},
+            {MZ_FND_MEAN_1, MzFoundMean1, false}, {MZ_FND_MEAN_2, MzFoundMean2, false},
+            {MZ_FND_MEAN_3, MzFoundMean3, false}, {MZ_FND_MEAN_4, MzFoundMean4, false},
+            {MZ_FND_MEAN_5, MzFoundMean5, false}, {MZ_FND_MEAN_6, MzFoundMean6, false},
+            {MZ_FND_MEAN_7, MzFoundMean7, false}, {MZ_FND_MEAN_8, MzFoundMean8, false},
+            {MZ_FND_MEAN_9, MzFoundMean9, false}, {MZ_FND_MEAN_10, MzFoundMean10, false},
+            {MZ_FND_MEAN_11, MzFoundMean11, false}, {MZ_FND_MEAN_12, MzFoundMean12, false},
+            {AA_A, AminoAcidCountA, false}, {AA_C, AminoAcidCountC, false}, {AA_D, AminoAcidCountD, false},
+            {AA_E, AminoAcidCountE, false}, {AA_F, AminoAcidCountF, false}, {AA_G, AminoAcidCountG, false},
+            {AA_H, AminoAcidCountH, false}, {AA_I, AminoAcidCountI, false}, {AA_K, AminoAcidCountK, false},
+            {AA_L, AminoAcidCountL, false}, {AA_M, AminoAcidCountM, false}, {AA_N, AminoAcidCountN, false},
+            {AA_P, AminoAcidCountP, false}, {AA_Q, AminoAcidCountQ, false}, {AA_R, AminoAcidCountR, false},
+            {AA_S, AminoAcidCountS, false}, {AA_T, AminoAcidCountT, false}, {AA_V, AminoAcidCountV, false},
+            {AA_W, AminoAcidCountW, false}, {AA_Y, AminoAcidCountY, false}, {AA_B, AminoAcidCountB, false},
+            {AA_J, AminoAcidCountJ, false}, {AA_O, AminoAcidCountO, false}, {AA_U, AminoAcidCountU, false},
+            {AA_X, AminoAcidCountX, false}, {AA_Z, AminoAcidCountZ, false},
+            {MZ_FND_STDEV_1, MzFoundStDev1, false}, {MZ_FND_STDEV_2, MzFoundStDev2, false},
+            {MZ_FND_STDEV_3, MzFoundStDev3, false}, {MZ_FND_STDEV_4, MzFoundStDev4, false},
+            {MZ_FND_STDEV_5, MzFoundStDev5, false}, {MZ_FND_STDEV_6, MzFoundStDev6, false},
+            {ALT_TARG_ID_DISC_SCORE_CHRG_OG_ALT, AltTargetKeyIdDiscScoreChargeOG_alt, false},
+            {ALT_TARG_ID_DISC_SCORE_CHRG1_1, AltTargetKeyIdDiscScoreCharge1_1, false},
+            {ALT_TARG_ID_DISC_SCORE_CHRG1_2, AltTargetKeyIdDiscScoreCharge1_2, false},
+            {ALT_TARG_ID_DISC_SCORE_CHRG2_1, AltTargetKeyIdDiscScoreCharge2_1, false},
+            {ALT_TARG_ID_DISC_SCORE_CHRG2_2, AltTargetKeyIdDiscScoreCharge2_2, false},
+            {ALT_TARG_ID_DISC_SCORE_CHRG3_1, AltTargetKeyIdDiscScoreCharge3_1, false},
+            {ALT_TARG_ID_DISC_SCORE_CHRG3_2, AltTargetKeyIdDiscScoreCharge3_2, false},
+            {ALT_TARG_ID_DISC_SCORE_CHRG4_1, AltTargetKeyIdDiscScoreCharge4_1, false},
+            {ALT_TARG_ID_DISC_SCORE_CHRG4_2, AltTargetKeyIdDiscScoreCharge4_2, false},
+            {ALT_TARG_ID_TIME_DELTA_CHRG1_1, AltTargetKeyIdTimeDeltaCharge1_1, false},
+            {ALT_TARG_ID_TIME_DELTA_CHRG2_1, AltTargetKeyIdTimeDeltaCharge2_1, false},
+            {ALT_TARG_ID_TIME_DELTA_CHRG3_1, AltTargetKeyIdTimeDeltaCharge3_1, false},
+            {ALT_TARG_ID_TIME_DELTA_CHRG4_1, AltTargetKeyIdTimeDeltaCharge4_1, false},
+            {MS1_MZ_MEAN_FND_100, Ms1MzMeanFound100, false},
+            {MS1_MZ_MEAN_FND_45, Ms1MzMeanFound45, false},
+            {MS1_MZ_MEAN_FND_PRE_MONO, Ms1MzMeanFoundPreMono, false},
+            {MS1_MZ_MEAN_FND_ISO1, Ms1MzMeanFoundIso1, false},
+            {MS1_MZ_MEAN_FND_ISO2, Ms1MzMeanFoundIso2, false},
+            {MS1_MZ_MEAN_FND_100_PPM, Ms1MzMeanFound100PPM, false},
+            {MS1_MZ_MEAN_FND_45_PPM, Ms1MzMeanFound45PPM, false},
+            {MS1_MZ_MEAN_FND_PRE_MONO_PPM, Ms1MzMeanFoundPreMonoPPM, false},
+            {MS1_MZ_MEAN_FND_ISO_1_PPM, Ms1MzMeanFoundIso1PPM, false},
+            {MS1_MZ_MEAN_FND_ISO_2_PPM, Ms1MzMeanFoundIso2PPM, false},
+            {MS1_MZ_MEAN_FND_100_STD, Ms1MzStDevFound100, false},
+            {MS1_MZ_MEAN_FND_45_STD, Ms1MzStDevFound45, false},
+            {MS1_MZ_MEAN_FND_PRE_MONO_STD, Ms1MzStDevFoundPreMono, false},
+            {MS1_MZ_MEAN_FND_ISO_1_STD, Ms1MzStDevFoundIso1, false},
+            {MS1_MZ_MEAN_FND_ISO_2_STD, Ms1MzStDevFoundIso2, false},
+            {MS1_INTZ_FND_100, Ms1IntensityFound100, false},
+            {MS1_INTZ_FND_APEX_100_IM, Ms1IntensityFoundApex100IM, true},
+            {MS1_INTZ_FND_45, Ms1IntensityFound45, false},
+            {MS1_INTZ_FND_PRE_MONO, Ms1IntensityFoundPreMono, false},
+            {MS1_INTZ_FND_ISO_1, Ms1IntensityFoundIso1, false},
+            {MS1_INTZ_FND_ISO_2, Ms1IntensityFoundIso2, false},
+            {COS_SIM_SPEC_TIME, CosineSimSpectrumOverTime, false},
+            {COS_SIM_SPEC_TIME_CUBED, CosineSimSpectrumOverTimeCubed, false},
+            {COS_SIM_SPEC_STDEV, CosineSimSpectrumStDev, false},
+            {COS_SIM_SUM100_MS1, CosineSimSum100MS1, false},
+            {MS1_AVERAGINE, MS1Averagine, false},
+            {COS_SIM_SUM100_WIN_1p5X, CosineSimSum100Window1p5X, false},
+            {COS_SIM_SUM100_WIN_2X, CosineSimSum100Window2X, false},
+            {TOT_INTENSITY_PEAK_HEIGHTS, TotalIntensityPeakHeights, false},
+            {TARGET_WINDOW_LOCATION, TargetWindowLocation, false},
+        };
+
+        std::vector<ParquetTypedColumn> columns;
+        columns.reserve(212);
+
+        std::vector<std::function<void(ParquetTypedColumn *)>> builders;
+        builders.reserve(212);
+
+        auto addCol = [&](const QString &name, ParquetTypedColumn::Kind kind, std::function<void(ParquetTypedColumn *)> fn) {
+            ParquetTypedColumn col;
+            col.name = name;
+            col.kind = kind;
+            columns.push_back(std::move(col));
+            builders.push_back(std::move(fn));
+        };
+
+        for (const FeatColSpec &spec : featCols) {
+            if (spec.imOnly && !includeIonMobility) continue;
+            const Features f = spec.feat;
+            addCol(spec.name, ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un, f](ParquetTypedColumn *col) {
+                col->floatVals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) {
+                    col->floatVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->featuresArray[f];
+                }
+            });
+        }
+
+        // IntensityFoundMax1..12, MzSearched1..12, IonLabel1..12
+        const QString intNames[12] = {INTS_FND_MAX_1, INTS_FND_MAX_2, INTS_FND_MAX_3, INTS_FND_MAX_4,
+            INTS_FND_MAX_5, INTS_FND_MAX_6, INTS_FND_MAX_7, INTS_FND_MAX_8,
+            INTS_FND_MAX_9, INTS_FND_MAX_10, INTS_FND_MAX_11, INTS_FND_MAX_12};
+        const QString mzNames[12] = {MZ_SEARCHED_1, MZ_SEARCHED_2, MZ_SEARCHED_3, MZ_SEARCHED_4,
+            MZ_SEARCHED_5, MZ_SEARCHED_6, MZ_SEARCHED_7, MZ_SEARCHED_8,
+            MZ_SEARCHED_9, MZ_SEARCHED_10, MZ_SEARCHED_11, MZ_SEARCHED_12};
+        const QString lblNames[12] = {ION_LABEL_1, ION_LABEL_2, ION_LABEL_3, ION_LABEL_4,
+            ION_LABEL_5, ION_LABEL_6, ION_LABEL_7, ION_LABEL_8,
+            ION_LABEL_9, ION_LABEL_10, ION_LABEL_11, ION_LABEL_12};
+
+        for (int k = 0; k < 12; ++k) {
+            addCol(intNames[k], ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un, k](ParquetTypedColumn *col) {
+                col->floatVals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) {
+                    col->floatVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->integrations.at(k);
+                }
+            });
+            addCol(mzNames[k], ParquetTypedColumn::Kind::Float32, [&mzSearchedRows, un, k](ParquetTypedColumn *col) {
+                col->floatVals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) {
+                    col->floatVals[i] = mzSearchedRows[i][static_cast<std::size_t>(k)];
+                }
+            });
+            addCol(lblNames[k], ParquetTypedColumn::Kind::Utf8, [&candidateScoresPntrs, un, k](ParquetTypedColumn *col) {
+                col->stringVals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) {
+                    const QByteArray u = candidateScoresPntrs.at(static_cast<int>(i))->ionLabels.at(k).toUtf8();
+                    col->stringVals[i].assign(u.constData(), static_cast<std::size_t>(u.size()));
+                }
+            });
+        }
+
+        // Scalar float columns
+        addCol(IRT_EMP, ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->floatVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->floatVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->empiricalIRT;
+        });
+        addCol(SCAN_TIME, ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->floatVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->floatVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->scanTime;
+        });
+        addCol(SCAN_TIME_START, ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->floatVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->floatVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->scanTimeStart;
+        });
+        addCol(SCAN_TIME_END, ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->floatVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->floatVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->scanTimeEnd;
+        });
+        addCol(TOT_INTENSITY_RAW, ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->floatVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) {
+                const auto &integ = candidateScoresPntrs.at(static_cast<int>(i))->integrations;
+                col->floatVals[i] = std::accumulate(integ.begin(), integ.end(), 0.0f);
+            }
+        });
+
+        // Scalar double columns
+        addCol(CLASS_SCR, ParquetTypedColumn::Kind::Float64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->doubleVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->doubleVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->classifierScore;
+        });
+        addCol(DISC_SCR, ParquetTypedColumn::Kind::Float64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->doubleVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->doubleVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->discriminantScore;
+        });
+        addCol(Q_VAL, ParquetTypedColumn::Kind::Float64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->doubleVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->doubleVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->qValue;
+        });
+        addCol(DECOY_RATIO, ParquetTypedColumn::Kind::Float64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->doubleVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->doubleVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->decoyRatio;
+        });
+        addCol(PRECURSOR_Q_VAL, ParquetTypedColumn::Kind::Float64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->doubleVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->doubleVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->precursorQValue;
+        });
+        addCol(PEPTIDE_Q_VAL, ParquetTypedColumn::Kind::Float64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->doubleVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->doubleVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->peptideQValue;
+        });
+        addCol(PROTEIN_Q_VAL, ParquetTypedColumn::Kind::Float64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->doubleVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->doubleVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->proteinQValue;
+        });
+
+        // Scalar int64 columns
+        addCol(IS_DECOY, ParquetTypedColumn::Kind::Int64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->int64Vals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) {
+                const CandidateScores *cs = candidateScoresPntrs.at(static_cast<int>(i));
+                col->int64Vals[i] = (cs->targetDecoyCandidatePair->isDecoy() || cs->isDecoy) ? 1 : 0;
+            }
+        });
+        addCol(SCAN_NUM, ParquetTypedColumn::Kind::Int64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->int64Vals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->int64Vals[i] = candidateScoresPntrs.at(static_cast<int>(i))->scanNumber;
+        });
+        addCol(CLASS_FOLD, ParquetTypedColumn::Kind::Int64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->int64Vals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->int64Vals[i] = candidateScoresPntrs.at(static_cast<int>(i))->classifierFold;
+        });
+        addCol(IS_BEST_PRECURSOR_CANDIDATE, ParquetTypedColumn::Kind::Int64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->int64Vals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->int64Vals[i] = candidateScoresPntrs.at(static_cast<int>(i))->isBestPrecursorCandidate;
+        });
+        addCol(IS_BEST_PEPTIDE_CANDIDATE, ParquetTypedColumn::Kind::Int64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->int64Vals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->int64Vals[i] = candidateScoresPntrs.at(static_cast<int>(i))->isBestPeptideCandidate;
+        });
+        addCol(IS_BEST_PROTEIN_CANDIDATE, ParquetTypedColumn::Kind::Int64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->int64Vals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->int64Vals[i] = candidateScoresPntrs.at(static_cast<int>(i))->isBestProteinCandidate;
+        });
+
+        // Scalar string columns
+        addCol(TARG_KEY, ParquetTypedColumn::Kind::Utf8, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->stringVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) {
+                const QByteArray u = candidateScoresPntrs.at(static_cast<int>(i))->targetKey.toUtf8();
+                col->stringVals[i].assign(u.constData(), static_cast<std::size_t>(u.size()));
+            }
+        });
+        addCol(PEP_STR_W_MODS, ParquetTypedColumn::Kind::Utf8, [&pepWithModsUtf8](ParquetTypedColumn *col) {
+            col->stringVals = std::move(pepWithModsUtf8);
+        });
+        addCol(PEP_STR_W_MODS_DECOY_OG, ParquetTypedColumn::Kind::Utf8, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->stringVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) {
+                const QByteArray u = candidateScoresPntrs.at(static_cast<int>(i))->targetDecoyCandidatePair->peptideStringWithMods().toUtf8();
+                col->stringVals[i].assign(u.constData(), static_cast<std::size_t>(u.size()));
+            }
+        });
+        addCol(PROT_GRP, ParquetTypedColumn::Kind::Utf8, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->stringVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) {
+                const QByteArray u = candidateScoresPntrs.at(static_cast<int>(i))->proteinGroup.toUtf8();
+                col->stringVals[i].assign(u.constData(), static_cast<std::size_t>(u.size()));
+            }
+        });
+
+        if (includeIonMobility) {
+            addCol(IIM_EMP, ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+                col->floatVals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) col->floatVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->empiricalIIM;
+            });
+            addCol(ION_MOBILITY_LIBRARY, ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+                col->floatVals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) col->floatVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->targetDecoyCandidatePair->iIM();
+            });
+            addCol(ION_MOBILITY_FOUND, ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+                col->floatVals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) col->floatVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->imDriftTime;
+            });
+            addCol(ION_MOBILITY_INDEX, ParquetTypedColumn::Kind::Int64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+                col->int64Vals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) col->int64Vals[i] = candidateScoresPntrs.at(static_cast<int>(i))->ionMobilityIndex;
+            });
+            addCol(ION_MOBILITY_INDEX_START, ParquetTypedColumn::Kind::Int64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+                col->int64Vals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) col->int64Vals[i] = candidateScoresPntrs.at(static_cast<int>(i))->ionMobilityIndexStart;
+            });
+            addCol(ION_MOBILITY_INDEX_END, ParquetTypedColumn::Kind::Int64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+                col->int64Vals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) col->int64Vals[i] = candidateScoresPntrs.at(static_cast<int>(i))->ionMobilityIndexEnd;
+            });
+        }
+
+        // Populate all columns in parallel across all threads
+        QVector<QFuture<void>> colFutures;
+        colFutures.reserve(static_cast<int>(columns.size()));
+        for (std::size_t idx = 0; idx < columns.size(); ++idx) {
+            ParquetTypedColumn *colPtr = &columns[idx];
+            colFutures.push_back(QtConcurrent::run([colPtr, &builders, idx]() { builders[idx](colPtr); }));
+        }
+        for (auto &f : colFutures) f.waitForFinished();
+
+        std::vector<std::array<float, 12>>().swap(mzSearchedRows);
+        e = ParquetReader::writeTypedColumns(&columns, resultsFilePath); ree;
 
         ERR_RETURN
     }
