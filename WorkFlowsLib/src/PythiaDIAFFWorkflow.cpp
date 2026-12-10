@@ -335,12 +335,46 @@ namespace {
         PythiaDIAFFWorkflowSharedMethods::sortCandidatePointersDiscScoreDesc(candidateScoresPntrs);
 
         QHash<PeptideStringWithMods, QVector<CandidateScores*>> pepStrWModsVsCandScoresEntries;
+        pepStrWModsVsCandScoresEntries.reserve(candidateScoresPntrs->size() / 2 + 1);
         for (CandidateScores *cs : *candidateScoresPntrs) {
             pepStrWModsVsCandScoresEntries[cs->targetDecoyCandidatePair->peptideStringWithMods()].push_back(cs);
         }
 
-        for (const QVector<CandidateScores*> &csPntrs : pepStrWModsVsCandScoresEntries) {
-            e = populateAltIdTargetKeysLogic(csPntrs); ree;
+        QVector<const QVector<CandidateScores*>*> groups;
+        groups.reserve(pepStrWModsVsCandScoresEntries.size());
+        for (auto it = pepStrWModsVsCandScoresEntries.constBegin(); it != pepStrWModsVsCandScoresEntries.constEnd(); ++it) {
+            if (it.value().size() > 1) {
+                groups.push_back(&it.value());
+            }
+        }
+
+        const int ng = groups.size();
+        if (ng < 2048) {
+            for (const QVector<CandidateScores*> *grp : groups) {
+                e = populateAltIdTargetKeysLogic(*grp); ree;
+            }
+        } else {
+            const int chunks = std::min(ng, ParallelUtils::globalThreadPoolThreadCount());
+            const int chunkSize = (ng + chunks - 1) / chunks;
+            QVector<QFuture<Err>> futs;
+            futs.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(ng, start + chunkSize);
+                if (start >= end) break;
+                futs.push_back(QtConcurrent::run([&groups, start, end]() -> Err {
+                    for (int i = start; i < end; ++i) {
+                        const Err err = populateAltIdTargetKeysLogic(*groups.at(i));
+                        if (err != eNoError) return err;
+                    }
+                    return eNoError;
+                }));
+            }
+            for (auto &f : futs) {
+                const Err err = f.result();
+                if (err != eNoError && e == eNoError) e = err;
+            }
+            ree;
         }
 
         ERR_RETURN
@@ -1440,16 +1474,36 @@ namespace {
             rrr(eValueError);
         }
 
-        QVector<QString> familyNames;
-        familyNames.reserve(karnnNNTargets.size());
+        const int n = karnnNNTargets.size();
+        QVector<QString> familyNames(n);
         for (const KarnnNNTarget &target : karnnNNTargets) {
             if (target.candidateScores == nullptr
                 || target.candidateScores->targetDecoyCandidatePair == nullptr) {
                 rrr(eValueError);
             }
-
-            familyNames.push_back(NeuralNetFamilyFolds::canonicalFamily(
-                target.candidateScores->targetDecoyCandidatePair->peptideStringWithMods()));
+        }
+        if (n < 4096) {
+            for (int row = 0; row < n; ++row) {
+                familyNames[row] = NeuralNetFamilyFolds::canonicalFamily(
+                    karnnNNTargets.at(row).candidateScores->targetDecoyCandidatePair->peptideStringWithMods());
+            }
+        } else {
+            const int chunks = std::min(n, ParallelUtils::globalThreadPoolThreadCount());
+            const int chunkSize = (n + chunks - 1) / chunks;
+            QVector<QFuture<void>> futs;
+            futs.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(n, start + chunkSize);
+                if (start >= end) break;
+                futs.push_back(QtConcurrent::run([&karnnNNTargets, &familyNames, start, end]() {
+                    for (int row = start; row < end; ++row) {
+                        familyNames[row] = NeuralNetFamilyFolds::canonicalFamily(
+                            karnnNNTargets.at(row).candidateScores->targetDecoyCandidatePair->peptideStringWithMods());
+                    }
+                }));
+            }
+            for (auto &f : futs) f.waitForFinished();
         }
 
         QVector<int> rowFolds;
@@ -1476,32 +1530,48 @@ namespace {
 
         e = ErrorUtils::isNotEmpty(candidateScoresTargetsAndDecoysFDRFiltered); ree;
 
-        QVector<KarnnNNTarget> karnnNNTargets;
-        karnnNNTargets.reserve(candidateScoresTargetsAndDecoysFDRFiltered.size());
-        for (int i = 0; i < candidateScoresTargetsAndDecoysFDRFiltered.size(); i++) {
-            CandidateScores *cs = candidateScoresTargetsAndDecoysFDRFiltered.at(i);
-            KarnnNNTarget karnnNnTarget;
-            karnnNnTarget.candidateScores = cs;
-
-// #define WRITE_KARNNN_NORM_TO_FILE
-#ifdef WRITE_KARNNN_NORM_TO_FILE
-            karnnNnTarget.scoreVecNormalized = = CandidateScores::selectFeaturesArrayFeatures(
+        const int n = candidateScoresTargetsAndDecoysFDRFiltered.size();
+        QVector<KarnnNNTarget> karnnNNTargets(n);
+        if (n < 4096) {
+            for (int i = 0; i < n; i++) {
+                CandidateScores *cs = candidateScoresTargetsAndDecoysFDRFiltered.at(i);
+                KarnnNNTarget &karnnNnTarget = karnnNNTargets[i];
+                karnnNnTarget.candidateScores = cs;
+                karnnNnTarget.scoreVecNormalized = CandidateScores::selectFeaturesArrayFeatures(
                     cs->featuresArray,
-                    DiscriminantScoretron::featuresNeuralNetwork()
+                    neuralNetFeatures
                     );
-#else
-        karnnNnTarget.scoreVecNormalized = CandidateScores::selectFeaturesArrayFeatures(
-            cs->featuresArray,
-            neuralNetFeatures
-            );
-#endif
-
-            NeuralNetFeatureTransforms::logIntensityFeatures(
-                neuralNetFeatures,
-                &karnnNnTarget.scoreVecNormalized
-                );
-
-            karnnNNTargets.push_back(karnnNnTarget);
+                NeuralNetFeatureTransforms::logIntensityFeatures(
+                    neuralNetFeatures,
+                    &karnnNnTarget.scoreVecNormalized
+                    );
+            }
+        } else {
+            const int chunks = std::min(n, ParallelUtils::globalThreadPoolThreadCount());
+            const int chunkSize = (n + chunks - 1) / chunks;
+            QVector<QFuture<void>> futs;
+            futs.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(n, start + chunkSize);
+                if (start >= end) break;
+                futs.push_back(QtConcurrent::run([&candidateScoresTargetsAndDecoysFDRFiltered, &neuralNetFeatures, &karnnNNTargets, start, end]() {
+                    for (int i = start; i < end; ++i) {
+                        CandidateScores *cs = candidateScoresTargetsAndDecoysFDRFiltered.at(i);
+                        KarnnNNTarget &kt = karnnNNTargets[i];
+                        kt.candidateScores = cs;
+                        kt.scoreVecNormalized = CandidateScores::selectFeaturesArrayFeatures(
+                            cs->featuresArray,
+                            neuralNetFeatures
+                            );
+                        NeuralNetFeatureTransforms::logIntensityFeatures(
+                            neuralNetFeatures,
+                            &kt.scoreVecNormalized
+                            );
+                    }
+                }));
+            }
+            for (auto &f : futs) f.waitForFinished();
         }
 
         e = minMaxScaleScores(karnnNNTargets, karnnNNTargetsNorm); ree;

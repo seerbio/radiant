@@ -310,7 +310,7 @@ void PythiaDIAFFWorkflowSharedMethods::sortCandidatePointersDiscScoreDesc(QVecto
     auto feat = [](const CandidateScores *cs, Features f) -> float {
         return cs->featuresArray.isEmpty() ? 0.0f : cs->featuresArray[f];
     };
-    std::sort(candidateScoresPntrs->begin(), candidateScoresPntrs->end(), [&feat](const CandidateScores *l, const CandidateScores *r){
+    ParallelUtils::parallelSort(candidateScoresPntrs->begin(), candidateScoresPntrs->end(), [feat](const CandidateScores *l, const CandidateScores *r){
 
         if (MathUtils::tSame(l->discriminantScore, r->discriminantScore, S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
 
@@ -331,7 +331,7 @@ void PythiaDIAFFWorkflowSharedMethods::sortCandidatePointersDiscScoreDesc(QVecto
 }
 
 void PythiaDIAFFWorkflowSharedMethods::sortCandidatePointersClassifierScoreAsc(QVector<CandidateScores*> *candidateScoresPntrs) {
-    std::sort(
+    ParallelUtils::parallelSort(
         candidateScoresPntrs->begin(),
         candidateScoresPntrs->end(),
         [](const CandidateScores *l, const CandidateScores *r){
@@ -473,7 +473,7 @@ Err PythiaDIAFFWorkflowSharedMethods::processBatch(
         &targetDecoyCandidateScorePairsPntrs
         ); ree;
 
-    std::sort(
+    ParallelUtils::parallelSort(
         targetDecoyCandidateScorePairsPntrs.begin(),
         targetDecoyCandidateScorePairsPntrs.end(),
         [](const QPair<CandidateScoresTarget*, CandidateScoresDecoy*> &l, const QPair<CandidateScoresTarget*, CandidateScoresDecoy*> &r) {

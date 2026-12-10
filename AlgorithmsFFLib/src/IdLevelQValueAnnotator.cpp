@@ -3,8 +3,10 @@
 #include "CandidateScores.h"
 #include "ErrorUtils.h"
 #include "MathUtils.h"
+#include "ParallelUtils.h"
 #include "TargetDecoyCandidatePair.h"
 
+#include <QtConcurrent/QtConcurrent>
 #include <algorithm>
 #include <cmath>
 
@@ -95,6 +97,9 @@ namespace {
         QHash<QString, double> targetKeyVsBestScore;
         QHash<QString, double> decoyKeyVsBestScore;
         QHash<QString, CandidateScores*> scopedKeyVsBestCandidate;
+        targetKeyVsBestScore.reserve(candidateScores->size());
+        decoyKeyVsBestScore.reserve(candidateScores->size());
+        scopedKeyVsBestCandidate.reserve(candidateScores->size());
 
         for (CandidateScores *candidateScore : *candidateScores) {
             const QString key = keyForLevel(candidateScore, idLevel);
@@ -202,9 +207,28 @@ Err IdLevelQValueAnnotator::annotate(
 
     resetLevelFields(candidateScores);
 
-    e = annotateLevelLocalRt(IdLevel::Precursor, candidateScores, useClassifierScore, localRtBinSeconds); ree;
-    e = annotateLevelLocalRt(IdLevel::Peptide, candidateScores, useClassifierScore, localRtBinSeconds); ree;
-    e = annotateLevelLocalRt(IdLevel::Protein, candidateScores, useClassifierScore, localRtBinSeconds); ree;
+    if (candidateScores->size() < 4096) {
+        e = annotateLevelLocalRt(IdLevel::Precursor, candidateScores, useClassifierScore, localRtBinSeconds); ree;
+        e = annotateLevelLocalRt(IdLevel::Peptide, candidateScores, useClassifierScore, localRtBinSeconds); ree;
+        e = annotateLevelLocalRt(IdLevel::Protein, candidateScores, useClassifierScore, localRtBinSeconds); ree;
+    } else {
+        // Precursor, Peptide, and Protein write to completely disjoint fields on CandidateScores.
+        auto fPrec = QtConcurrent::run([candidateScores, useClassifierScore, localRtBinSeconds]() {
+            return annotateLevelLocalRt(IdLevel::Precursor, candidateScores, useClassifierScore, localRtBinSeconds);
+        });
+        auto fPep = QtConcurrent::run([candidateScores, useClassifierScore, localRtBinSeconds]() {
+            return annotateLevelLocalRt(IdLevel::Peptide, candidateScores, useClassifierScore, localRtBinSeconds);
+        });
+        auto fProt = QtConcurrent::run([candidateScores, useClassifierScore, localRtBinSeconds]() {
+            return annotateLevelLocalRt(IdLevel::Protein, candidateScores, useClassifierScore, localRtBinSeconds);
+        });
+        const Err e1 = fPrec.result();
+        const Err e2 = fPep.result();
+        const Err e3 = fProt.result();
+        if (e1 != eNoError) { e = e1; ree; }
+        if (e2 != eNoError) { e = e2; ree; }
+        if (e3 != eNoError) { e = e3; ree; }
+    }
 
     ERR_RETURN
 }
