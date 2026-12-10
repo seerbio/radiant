@@ -590,6 +590,11 @@ namespace {
         targetDecoyCandidatePairs->erase(terminator, targetDecoyCandidatePairs->end());
     }
 
+    struct MzCandEntry {
+        float mz;
+        int origIdx;
+    };
+
 } //namespace
 Err PythiaDIAFFWorkflowSharedMethods::buildUniqueInfoScanKeyVsTargetDecoyCandidatePointers(
         const QVector<TargetDecoyCandidatePair*> &targetDecoyCandidatePairs,
@@ -605,38 +610,126 @@ Err PythiaDIAFFWorkflowSharedMethods::buildUniqueInfoScanKeyVsTargetDecoyCandida
 
     mzTargetKeyVsTargetDecoyCandidatePointers->clear();
 
-#define USE_PARALLEL_FILTERING2
-#ifdef USE_PARALLEL_FILTERING2
-    const auto filterBinder = std::bind(
-        filterParallelLogic,
-        targetDecoyCandidatePairs,
-        pythiaParameters,
-        msCalibratomatic,
-        std::placeholders::_1
-        );
-
-    QFuture<QPair<Err, QPair<MzTargetKey ,QVector<TargetDecoyCandidatePair*>>>> futures = QtConcurrent::mapped(
-        msScanInfos,
-        filterBinder
-        );
-    futures.waitForFinished();
-
-    for (const QPair<Err, QPair<MzTargetKey ,QVector<TargetDecoyCandidatePair*>>> &res: futures) {
-        e = res.first; ree;
-        mzTargetKeyVsTargetDecoyCandidatePointers->insert(res.second.first, res.second.second);
+    const int nCands = targetDecoyCandidatePairs.size();
+    std::vector<MzCandEntry> mzIndex(static_cast<size_t>(nCands));
+    if (nCands >= 32768) {
+        const int chunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), nCands);
+        const int chunkSize = (nCands + chunks - 1) / chunks;
+        QVector<QFuture<void>> futs;
+        futs.reserve(chunks);
+        for (int c = 0; c < chunks; ++c) {
+            const int start = c * chunkSize;
+            const int end = std::min(nCands, start + chunkSize);
+            if (start >= end) break;
+            futs.push_back(QtConcurrent::run([&targetDecoyCandidatePairs, &mzIndex, start, end]() {
+                for (int i = start; i < end; ++i) {
+                    TargetDecoyCandidatePair *cand = targetDecoyCandidatePairs.at(i);
+                    mzIndex[static_cast<size_t>(i)] = MzCandEntry{
+                        (cand != nullptr) ? cand->mz(false) : -1.0f,
+                        (cand != nullptr) ? i : -1
+                    };
+                }
+            }));
+        }
+        for (auto &f : futs) f.waitForFinished();
+    } else {
+        for (int i = 0; i < nCands; ++i) {
+            TargetDecoyCandidatePair *cand = targetDecoyCandidatePairs.at(i);
+            mzIndex[static_cast<size_t>(i)] = MzCandEntry{
+                (cand != nullptr) ? cand->mz(false) : -1.0f,
+                (cand != nullptr) ? i : -1
+            };
+        }
     }
-#else
-    for (const MsScanInfo &msScanInfo : msScanInfos) {
-        QPair<Err, QPair<MzTargetKey ,QVector<TargetDecoyCandidatePair*>>> result = filterParallelLogic(
-            targetDecoyCandidatePairs,
-            pythiaParameters,
-            msCalibratomatic,
-            msScanInfo
-            );
-        e = result.first; ree;
-        mzTargetKeyVsTargetDecoyCandidatePointers->insert(result.second.first, result.second.second);
+    mzIndex.erase(
+        std::remove_if(mzIndex.begin(), mzIndex.end(), [](const MzCandEntry &entry) { return entry.origIdx < 0; }),
+        mzIndex.end());
+    ParallelUtils::parallelSort(
+        mzIndex.begin(),
+        mzIndex.end(),
+        [](const MzCandEntry &a, const MzCandEntry &b) { return a.mz < b.mz; });
+
+    const int numScans = msScanInfos.size();
+    std::vector<Err> scanErrs(static_cast<size_t>(numScans), eNoError);
+    std::vector<QPair<MzTargetKey, QVector<TargetDecoyCandidatePair*>>> scanResults(static_cast<size_t>(numScans));
+    std::atomic<int> nextScan{0};
+    const int maxWorkers = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), numScans);
+    QVector<QFuture<void>> workers;
+    workers.reserve(maxWorkers);
+    for (int w = 0; w < maxWorkers; ++w) {
+        workers.push_back(QtConcurrent::run([&]() {
+            while (true) {
+                const int sIdx = nextScan.fetch_add(1, std::memory_order_relaxed);
+                if (sIdx >= numScans) {
+                    break;
+                }
+                const MsScanInfo &msScanInfo = msScanInfos.at(sIdx);
+                if (msScanInfo.msLevel < 2) {
+                    scanErrs[static_cast<size_t>(sIdx)] = eValueError;
+                    return;
+                }
+
+                const float precursorMzMin = msScanInfo.precursorTargetMz
+                    - (msScanInfo.isoWindowLower + pythiaParameters.precursorExtractionWindowThomsons);
+                const float precursorMzMax = msScanInfo.precursorTargetMz
+                    + (msScanInfo.isoWindowUpper + pythiaParameters.precursorExtractionWindowThomsons);
+
+                QVector<TargetDecoyCandidatePair*> filtered;
+                if (!mzIndex.empty() && precursorMzMin <= precursorMzMax) {
+                    const auto lo = std::lower_bound(
+                        mzIndex.begin(),
+                        mzIndex.end(),
+                        precursorMzMin,
+                        [](const MzCandEntry &entry, float val) { return entry.mz < val; });
+                    const auto hi = std::upper_bound(
+                        lo,
+                        mzIndex.end(),
+                        precursorMzMax,
+                        [](float val, const MzCandEntry &entry) { return val < entry.mz; });
+
+                    const size_t rangeCount = static_cast<size_t>(std::distance(lo, hi));
+                    if (rangeCount > 0) {
+                        const bool useIonMobilityFilter = msScanInfo.ionMobilityDriftTime > 0.0f;
+                        std::vector<int> matchingIndices;
+                        matchingIndices.reserve(rangeCount);
+                        for (auto it = lo; it != hi; ++it) {
+                            TargetDecoyCandidatePair *cand = targetDecoyCandidatePairs.at(it->origIdx);
+                            if (useIonMobilityFilter && !isLibraryIonMobilityInAcquisitionWindow(
+                                cand,
+                                pythiaParameters,
+                                msCalibratomatic,
+                                msScanInfo
+                                )) {
+                                continue;
+                            }
+                            matchingIndices.push_back(it->origIdx);
+                        }
+                        std::sort(matchingIndices.begin(), matchingIndices.end());
+                        filtered.resize(static_cast<int>(matchingIndices.size()));
+                        TargetDecoyCandidatePair **dst = filtered.data();
+                        for (size_t k = 0; k < matchingIndices.size(); ++k) {
+                            dst[k] = targetDecoyCandidatePairs.at(matchingIndices[k]);
+                        }
+                    }
+                }
+
+                if (pythiaParameters.verbosity > 0) {
+                    qDebug() << "MzTargetKey" << msScanInfo.targetKey() << filtered.size() << "targetDecoyPairs found";
+                }
+                scanResults[static_cast<size_t>(sIdx)] = {msScanInfo.targetKey(), std::move(filtered)};
+            }
+        }));
     }
-#endif
+    for (auto &wf : workers) {
+        wf.waitForFinished();
+    }
+
+    for (int sIdx = 0; sIdx < numScans; ++sIdx) {
+        e = scanErrs[static_cast<size_t>(sIdx)]; ree;
+        mzTargetKeyVsTargetDecoyCandidatePointers->insert(
+            scanResults[static_cast<size_t>(sIdx)].first,
+            std::move(scanResults[static_cast<size_t>(sIdx)].second));
+    }
 
     ERR_RETURN
 }

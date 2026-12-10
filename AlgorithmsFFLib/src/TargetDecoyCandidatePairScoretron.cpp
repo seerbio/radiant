@@ -855,55 +855,106 @@ namespace {
         return windowLower <= libraryIonMobility && libraryIonMobility <= windowUpper;
     }
 
-    QVector<TargetDecoyCandidatePair*> filterCandidatesForMsScanInfo(
+    struct MzCandEntry {
+        float mz;
+        int origIdx;
+    };
+
+    std::vector<MzCandEntry> buildSortedMzCandIndex(
+        const QVector<TargetDecoyCandidatePair*> &allCandidates
+        ) {
+        const int n = allCandidates.size();
+        std::vector<MzCandEntry> entries(static_cast<size_t>(n));
+        if (n >= 32768) {
+            const int chunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), n);
+            const int chunkSize = (n + chunks - 1) / chunks;
+            QVector<QFuture<void>> futs;
+            futs.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(n, start + chunkSize);
+                if (start >= end) break;
+                futs.push_back(QtConcurrent::run([&allCandidates, &entries, start, end]() {
+                    for (int i = start; i < end; ++i) {
+                        TargetDecoyCandidatePair *cand = allCandidates.at(i);
+                        entries[static_cast<size_t>(i)] = MzCandEntry{
+                            (cand != nullptr) ? cand->mz(false) : -1.0f,
+                            (cand != nullptr) ? i : -1
+                        };
+                    }
+                }));
+            }
+            for (auto &f : futs) f.waitForFinished();
+        } else {
+            for (int i = 0; i < n; ++i) {
+                TargetDecoyCandidatePair *cand = allCandidates.at(i);
+                entries[static_cast<size_t>(i)] = MzCandEntry{
+                    (cand != nullptr) ? cand->mz(false) : -1.0f,
+                    (cand != nullptr) ? i : -1
+                };
+            }
+        }
+        entries.erase(
+            std::remove_if(entries.begin(), entries.end(), [](const MzCandEntry &e) { return e.origIdx < 0; }),
+            entries.end());
+        ParallelUtils::parallelSort(
+            entries.begin(),
+            entries.end(),
+            [](const MzCandEntry &a, const MzCandEntry &b) { return a.mz < b.mz; });
+        return entries;
+    }
+
+    QVector<TargetDecoyCandidatePair*> filterCandidatesForMsScanInfoIndexed(
         const QVector<TargetDecoyCandidatePair*> &allCandidates,
+        const std::vector<MzCandEntry> &mzIndex,
         const MsScanInfo &msScanInfo,
         const PythiaParameters &pythiaParameters
         ) {
-
         const float mzMin = msScanInfo.precursorTargetMz
                           - (msScanInfo.isoWindowLower + pythiaParameters.precursorExtractionWindowThomsons);
         const float mzMax = msScanInfo.precursorTargetMz
                           + (msScanInfo.isoWindowUpper + pythiaParameters.precursorExtractionWindowThomsons);
+        if (mzIndex.empty() || !(mzMin <= mzMax)) {
+            return {};
+        }
+
+        const auto lo = std::lower_bound(
+            mzIndex.begin(),
+            mzIndex.end(),
+            mzMin,
+            [](const MzCandEntry &e, float val) { return e.mz < val; });
+        const auto hi = std::upper_bound(
+            lo,
+            mzIndex.end(),
+            mzMax,
+            [](float val, const MzCandEntry &e) { return val < e.mz; });
+
+        const size_t rangeCount = static_cast<size_t>(std::distance(lo, hi));
+        if (rangeCount == 0) {
+            return {};
+        }
+
         const bool useIonMobilityFilter = msScanInfo.ionMobilityDriftTime > 0.0f;
-
-        QVector<TargetDecoyCandidatePair*> filteredCandidates;
-
-        for (TargetDecoyCandidatePair *candidate : allCandidates) {
-            if (candidate == nullptr) {
-                continue;
-            }
-
-            const float precursorMz = candidate->mz(false);
-            if (!(mzMin <= precursorMz && precursorMz <= mzMax)) {
-                continue;
-            }
-
+        std::vector<int> matchingIndices;
+        matchingIndices.reserve(rangeCount);
+        for (auto it = lo; it != hi; ++it) {
+            TargetDecoyCandidatePair *candidate = allCandidates.at(it->origIdx);
             if (useIonMobilityFilter
                 && !isLibraryIonMobilityInAcquisitionWindow(candidate, msScanInfo)) {
                 continue;
             }
-
-            filteredCandidates.push_back(candidate);
+            matchingIndices.push_back(it->origIdx);
         }
 
+        std::sort(matchingIndices.begin(), matchingIndices.end());
+
+        QVector<TargetDecoyCandidatePair*> filteredCandidates(static_cast<int>(matchingIndices.size()));
+        TargetDecoyCandidatePair **dst = filteredCandidates.data();
+        for (size_t k = 0; k < matchingIndices.size(); ++k) {
+            dst[k] = allCandidates.at(matchingIndices[k]);
+        }
         return filteredCandidates;
     }
-
-    struct FilterCandidatesForMsScanInfoFunctor {
-        typedef QVector<TargetDecoyCandidatePair*> result_type;
-
-        const QVector<TargetDecoyCandidatePair*> *allCandidates;
-        const PythiaParameters *pythiaParameters;
-
-        QVector<TargetDecoyCandidatePair*> operator()(const MsScanInfo &msScanInfo) const {
-            return filterCandidatesForMsScanInfo(
-                *allCandidates,
-                msScanInfo,
-                *pythiaParameters
-                );
-        }
-    };
 
     QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> scoreSingleInput(
             const TargetDecoyPairParallelInput &pi
@@ -1406,26 +1457,36 @@ Err TargetDecoyCandidatePairScoretron2::buildParallelInput(
     e = ErrorUtils::isNotEmpty(features); ree;
     e = ErrorUtils::isAboveThreshold(minPeakCount, 1.0f, ErrorUtilsParam::ExcludeThreshold); ree;
 
-    QVector<QVector<TargetDecoyCandidatePair*>> filteredCandidatesByScanInfo;
-    filteredCandidatesByScanInfo.reserve(msScanInfos.size());
-    QVector<int> candidateCounts;
-    candidateCounts.reserve(msScanInfos.size());
+    const std::vector<MzCandEntry> mzIndex = buildSortedMzCandIndex(*targetDecoyCandidateAllPntrs);
+    const int numScanInfos = msScanInfos.size();
+    QVector<QVector<TargetDecoyCandidatePair*>> filteredCandidatesByScanInfo(numScanInfos);
+    QVector<int> candidateCounts(numScanInfos);
 
-    const FilterCandidatesForMsScanInfoFunctor filterCandidatesForMsScanInfoFunctor {
-        targetDecoyCandidateAllPntrs,
-        &m_pythiaParameters
-    };
-    QFuture<QVector<TargetDecoyCandidatePair*>> filteredCandidatesFuture = QtConcurrent::mapped(
-        msScanInfos,
-        filterCandidatesForMsScanInfoFunctor
-        );
-    filteredCandidatesFuture.waitForFinished();
-
-    for (int scanInfoIndex = 0; scanInfoIndex < msScanInfos.size(); ++scanInfoIndex) {
-        const QVector<TargetDecoyCandidatePair*> filteredCandidates
-            = filteredCandidatesFuture.resultAt(scanInfoIndex);
-        candidateCounts.push_back(filteredCandidates.size());
-        filteredCandidatesByScanInfo.push_back(filteredCandidates);
+    if (numScanInfos > 0) {
+        const int maxWorkers = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), numScanInfos);
+        std::atomic<int> nextScanIdx{0};
+        QVector<QFuture<void>> workers;
+        workers.reserve(maxWorkers);
+        for (int w = 0; w < maxWorkers; ++w) {
+            workers.push_back(QtConcurrent::run([&]() {
+                while (true) {
+                    const int scanInfoIndex = nextScanIdx.fetch_add(1, std::memory_order_relaxed);
+                    if (scanInfoIndex >= numScanInfos) {
+                        break;
+                    }
+                    QVector<TargetDecoyCandidatePair*> filtered = filterCandidatesForMsScanInfoIndexed(
+                        *targetDecoyCandidateAllPntrs,
+                        mzIndex,
+                        msScanInfos.at(scanInfoIndex),
+                        m_pythiaParameters);
+                    candidateCounts[scanInfoIndex] = filtered.size();
+                    filteredCandidatesByScanInfo[scanInfoIndex] = std::move(filtered);
+                }
+            }));
+        }
+        for (auto &wf : workers) {
+            wf.waitForFinished();
+        }
     }
 
     const QVector<int> adaptiveSliceCounts

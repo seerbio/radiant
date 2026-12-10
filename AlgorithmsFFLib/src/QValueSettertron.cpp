@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <vector>
 
 namespace {
 
@@ -124,6 +125,90 @@ Err QValueSettertron::setQValueForCandidates(
 
     QElapsedTimer et;
     et.start();
+
+    const int n = candidateScores->size();
+    if (n >= 4096) {
+        std::vector<CandidateScores*> targetPtrs;
+        std::vector<double> targetScores;
+        std::vector<double> decoyScores;
+        targetPtrs.reserve(static_cast<size_t>(n / 2 + 1));
+        targetScores.reserve(static_cast<size_t>(n / 2 + 1));
+        decoyScores.reserve(static_cast<size_t>(n / 2 + 1));
+
+        const bool useNN = (qValueScoreType == QValueSettertron::QValueScoreType::NNClassifierScore);
+        CandidateScores **src = candidateScores->data();
+        for (int i = 0; i < n; ++i) {
+            CandidateScores *cs = src[i];
+            const double s = useNN ? (1.0 / cs->classifierScore) : cs->discriminantScore;
+            if (cs->isDecoy || cs->targetDecoyCandidatePair->isDecoy()) {
+                decoyScores.push_back(s);
+            } else {
+                targetPtrs.push_back(cs);
+                targetScores.push_back(s);
+            }
+        }
+
+        if (targetScores.empty() || decoyScores.empty()) {
+            for (int i = 0; i < n; ++i) {
+                CandidateScores *cs = src[i];
+                if (cs == nullptr) {
+                    continue;
+                }
+                cs->qValue = 1.0;
+                cs->decoyRatio = 1.0;
+            }
+            ERR_RETURN
+        }
+
+        std::vector<double> sortedTargets = targetScores;
+        ParallelUtils::parallelSort(sortedTargets.begin(), sortedTargets.end(), std::less<double>());
+        ParallelUtils::parallelSort(decoyScores.begin(), decoyScores.end(), std::less<double>());
+
+        const int nTargets = static_cast<int>(targetPtrs.size());
+        const int chunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), nTargets);
+        const int chunkSize = (nTargets + chunks - 1) / chunks;
+        const double invTotalTargets = 1.0 / static_cast<double>(std::max(1, nTargets));
+
+        QVector<QFuture<void>> futs;
+        futs.reserve(chunks);
+        for (int c = 0; c < chunks; ++c) {
+            const int start = c * chunkSize;
+            const int end = std::min(nTargets, start + chunkSize);
+            if (start >= end) {
+                break;
+            }
+            futs.push_back(QtConcurrent::run([&, start, end]() {
+                for (int k = start; k < end; ++k) {
+                    double score = targetScores[static_cast<size_t>(k)];
+                    auto decoyIndexLowest = std::lower_bound(decoyScores.begin(), decoyScores.end(), score);
+                    if (decoyIndexLowest > decoyScores.begin()) {
+                        if (*(decoyIndexLowest - 1) > decoyScores.front()) {
+                            score = *(--decoyIndexLowest);
+                        }
+                    }
+                    auto targetIndexLowest = std::lower_bound(sortedTargets.begin(), sortedTargets.end(), score);
+                    const long targetCount = std::distance(targetIndexLowest, sortedTargets.end());
+                    const long decoyCount = std::distance(decoyIndexLowest, decoyScores.end());
+
+                    const double qval = std::min(
+                        1.0,
+                        static_cast<double>(std::max(0L, decoyCount)) / static_cast<double>(std::max(1L, targetCount)));
+                    const double decoyRatio = std::min(
+                        1.0,
+                        static_cast<double>(std::max(0L, decoyCount)) * invTotalTargets);
+
+                    CandidateScores *cs = targetPtrs[static_cast<size_t>(k)];
+                    cs->qValue = qval;
+                    cs->decoyRatio = decoyRatio;
+                }
+            }));
+        }
+        for (auto &f : futs) {
+            f.waitForFinished();
+        }
+
+        ERR_RETURN
+    }
 
     QHash<PeptideSequenceChargeKey, double> identifierVsTargets;
     QHash<PeptideSequenceChargeKey, double> identifierVsDecoys;
