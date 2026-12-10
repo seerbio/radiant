@@ -146,7 +146,9 @@ namespace {
         e = ErrorUtils::isFalse(candidateScoresTargetsAndDecoys->isEmpty()); ree;
 
         const auto terminatorLogic = [minMs2FragCount](CandidateScores *cs) {
-            return cs->featuresArray[CosineSimSum100] < static_cast<float>(minMs2FragCount);
+            const float cosineSimSum100 = cs->featuresArray.isEmpty()
+                ? 0.0f : cs->featuresArray[CosineSimSum100];
+            return cosineSimSum100 < static_cast<float>(minMs2FragCount);
         };
         const auto terminator = std::remove_if(
         	candidateScoresTargetsAndDecoys->begin(),
@@ -237,7 +239,7 @@ namespace {
 
             for (const CandidateScores *csAlt : candidateScoreses) {
 
-                if (csOG == csAlt) {
+                if (csOG == csAlt || csOG->featuresArray.isEmpty() || csAlt->featuresArray.isEmpty()) {
                     continue;
                 }
 
@@ -444,6 +446,10 @@ namespace {
             ERR_RETURN
         }
 
+        const auto featureValue = [](const CandidateScores *cs, Features feature) {
+            return cs->featuresArray.isEmpty() ? 0.0f : cs->featuresArray[feature];
+        };
+
         QString resultsFilePath = msDataFilePath
                                   + S_GLOBAL_SETTINGS.DOT_RADIANT_DIA_FILE_EXTENSION
                                   + suffix;
@@ -503,23 +509,23 @@ namespace {
                 << cs->discriminantScore << '\t'
                 << cs->qValue << '\t'
                 << cs->classifierFold << '\t'
-                << cs->featuresArray[CosineSimSum100] << '\t'
-                << cs->featuresArray[CosineSimSum45] << '\t'
-                << cs->featuresArray[CosineSimSpectrumOverTimeCubed] << '\t'
-                << cs->featuresArray[CosineSim100MS1] << '\t'
+                << featureValue(cs, CosineSimSum100) << '\t'
+                << featureValue(cs, CosineSimSum45) << '\t'
+                << featureValue(cs, CosineSimSpectrumOverTimeCubed) << '\t'
+                << featureValue(cs, CosineSim100MS1) << '\t'
                 << cs->targetDecoyCandidatePair->iIM() << '\t'
                 << cs->imDriftTime << '\t'
                 << cs->ionMobilityIndex << '\t'
                 << cs->ionMobilityIndexStart << '\t'
                 << cs->ionMobilityIndexEnd << '\t'
-                << cs->featuresArray[IonMobilityDeltaAbs] << '\t'
-                << cs->featuresArray[Ms2IonMobilityWeightedDeltaAbs] << '\t'
-                << cs->featuresArray[Ms2IonMobilityApexDeltaAbsMean] << '\t'
-                << cs->featuresArray[Ms2IonMobilityMatchedIonFraction] << '\t'
-                << cs->featuresArray[Ms2IonMobilityRtApexAgreementFraction] << '\t'
+                << featureValue(cs, IonMobilityDeltaAbs) << '\t'
+                << featureValue(cs, Ms2IonMobilityWeightedDeltaAbs) << '\t'
+                << featureValue(cs, Ms2IonMobilityApexDeltaAbsMean) << '\t'
+                << featureValue(cs, Ms2IonMobilityMatchedIonFraction) << '\t'
+                << featureValue(cs, Ms2IonMobilityRtApexAgreementFraction) << '\t'
                 << cs->scanTime << '\t'
-                << cs->featuresArray[ScanTimeDeltaAbs] << '\t'
-                << cs->featuresArray[TotalIntensityLog] << '\t'
+                << featureValue(cs, ScanTimeDeltaAbs) << '\t'
+                << featureValue(cs, TotalIntensityLog) << '\t'
                 << cleanTsvField(cs->proteinGroup);
             const QVector<MS2Ion> &ms2Ions = cs->isDecoy
                 ? cs->targetDecoyCandidatePair->ms2IonsDecoy()
@@ -828,6 +834,9 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
              << "Pre Neural Net PSMs Count" << targetCountBelowFDRThreshold
              << "| Post Neural Net Count PSMs" << targetCountBelowFDRThresholdOnePercent;
 
+    const auto candidateFeatureValue = [](const CandidateScores *cs, Features feature) {
+        return cs->featuresArray.isEmpty() ? 0.0f : cs->featuresArray[feature];
+    };
     const bool candidateScoresSortedHiLo = postNeuralNetCompetition
         ? std::is_sorted(
             candidateScoreClassifierPntrs.begin(),
@@ -839,15 +848,15 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
         ? std::is_sorted(
             candidateScoreClassifierPntrs.begin(),
             candidateScoreClassifierPntrs.end(),
-            [](const CandidateScores *l, const CandidateScores *r) {
+            [&candidateFeatureValue](const CandidateScores *l, const CandidateScores *r) {
                 if (MathUtils::tSame(l->discriminantScore, r->discriminantScore, S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
-                    if (MathUtils::tSame(l->featuresArray[CosineSimSum100], r->featuresArray[CosineSimSum100], S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
-                        if (MathUtils::tSame(l->featuresArray[CosineSimSpectrumOverTime], r->featuresArray[CosineSimSpectrumOverTime], S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
+                    if (MathUtils::tSame(candidateFeatureValue(l, CosineSimSum100), candidateFeatureValue(r, CosineSimSum100), S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
+                        if (MathUtils::tSame(candidateFeatureValue(l, CosineSimSpectrumOverTime), candidateFeatureValue(r, CosineSimSpectrumOverTime), S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
                             return l->isDecoy > r->isDecoy;
                         }
-                        return l->featuresArray[CosineSimSpectrumOverTime] > r->featuresArray[CosineSimSpectrumOverTime];
+                        return candidateFeatureValue(l, CosineSimSpectrumOverTime) > candidateFeatureValue(r, CosineSimSpectrumOverTime);
                     }
-                    return l->featuresArray[CosineSimSum100] > r->featuresArray[CosineSimSum100];
+                    return candidateFeatureValue(l, CosineSimSum100) > candidateFeatureValue(r, CosineSimSum100);
                 }
                 return l->discriminantScore > r->discriminantScore;
             })

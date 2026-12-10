@@ -313,20 +313,23 @@ Err PythiaDIAFFWorkflowSharedMethods::buildCandidateScoresPtrs(
 }
 
 void PythiaDIAFFWorkflowSharedMethods::sortCandidatePointersDiscScoreDesc(QVector<CandidateScores*> *candidateScoresPntrs) {
-    std::sort(candidateScoresPntrs->begin(), candidateScoresPntrs->end(), [](const CandidateScores *l, const CandidateScores *r){
+    const auto featureValue = [](const CandidateScores *cs, Features feature) {
+        return cs->featuresArray.isEmpty() ? 0.0f : cs->featuresArray[feature];
+    };
+    std::sort(candidateScoresPntrs->begin(), candidateScoresPntrs->end(), [&featureValue](const CandidateScores *l, const CandidateScores *r){
 
         if (MathUtils::tSame(l->discriminantScore, r->discriminantScore, S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
 
-            if (MathUtils::tSame(l->featuresArray[CosineSimSum100], r->featuresArray[CosineSimSum100], S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
+            if (MathUtils::tSame(featureValue(l, CosineSimSum100), featureValue(r, CosineSimSum100), S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
 
-                if (MathUtils::tSame(l->featuresArray[CosineSimSpectrumOverTime], r->featuresArray[CosineSimSpectrumOverTime], S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
+                if (MathUtils::tSame(featureValue(l, CosineSimSpectrumOverTime), featureValue(r, CosineSimSpectrumOverTime), S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
                     return l->isDecoy > r->isDecoy;
                 }
 
-                return l->featuresArray[CosineSimSpectrumOverTime] > r->featuresArray[CosineSimSpectrumOverTime];
+                return featureValue(l, CosineSimSpectrumOverTime) > featureValue(r, CosineSimSpectrumOverTime);
             }
 
-            return l->featuresArray[CosineSimSum100] > r->featuresArray[CosineSimSum100];
+            return featureValue(l, CosineSimSum100) > featureValue(r, CosineSimSum100);
         }
 
         return l->discriminantScore > r->discriminantScore;

@@ -708,7 +708,6 @@ Err CandidateScorertron::calculateScores(
     }
 
     candidateScores->targetDecoyCandidatePair = targetDecoyCandidatePair;
-    candidateScores->initFeaturesArray();
     candidateScores->targetKey = m_mzTargetKey;
     candidateScores->proteinGroup = targetDecoyCandidatePair->proteinGroups();
 
