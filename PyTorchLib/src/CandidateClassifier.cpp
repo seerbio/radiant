@@ -290,28 +290,35 @@ bool CandidateClassifier::Private::trainCandidateClassifier(
 
     for (int epoch = 0; epoch < epochsMax; ++epoch) {
 
-        torch::Tensor epochX = X;
-        torch::Tensor epochY = y;
+        torch::Tensor indices;
         if (shuffleEachEpoch) {
             std::shuffle(epochOrder.begin(), epochOrder.end(), epochRng);
-            const auto indices = torch::from_blob(
+            indices = torch::from_blob(
                 epochOrder.data(),
                 {static_cast<int64_t>(epochOrder.size())},
                 torch::kInt64
                 );
-            epochX = X.index_select(0, indices);
-            epochY = y.index_select(0, indices);
         }
 
         float batchLossSum = 0.0;
         int iters = 0;
 
-        for (int i = 0; i < epochX.size(0); i += batchSize) {
+        const int64_t totalRows = X.size(0);
+        for (int64_t i = 0; i < totalRows; i += batchSize) {
 
             iters++;
 
-            torch::Tensor batchX = epochX.index({torch::indexing::Slice(i, i + batchSize)});
-            torch::Tensor batchY = epochY.index({torch::indexing::Slice(i, i + batchSize)});
+            const int64_t endIdx = std::min<int64_t>(i + batchSize, totalRows);
+            torch::Tensor batchX;
+            torch::Tensor batchY;
+            if (shuffleEachEpoch) {
+                const torch::Tensor batchIdx = indices.slice(0, i, endIdx);
+                batchX = X.index_select(0, batchIdx);
+                batchY = y.index_select(0, batchIdx);
+            } else {
+                batchX = X.slice(0, i, endIdx);
+                batchY = y.slice(0, i, endIdx);
+            }
 
             const int tensorRows = static_cast<int>(batchY.sizes().at(0));
             if (tensorRows < 2) {

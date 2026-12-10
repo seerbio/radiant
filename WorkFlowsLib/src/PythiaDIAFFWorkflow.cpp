@@ -1497,20 +1497,28 @@ namespace {
 	    ERR_INIT
 
     	predictions->resize(inferenceKarnnVecs.size());
-    	for (int i = 0; i < inferenceKarnnVecs.size(); i++) {
-            if (inferenceKarnnVecs[i].isEmpty()) {
-                (*predictions)[i].clear();
-                continue;
-            }
+        QVector<QFuture<QPair<Err, QVector<float>>>> futures;
+        futures.reserve(inferenceKarnnVecs.size());
+        for (int i = 0; i < inferenceKarnnVecs.size(); ++i) {
+            futures.push_back(QtConcurrent::run(
+                [&inferenceKarnnVecs, &fdrcLassifierNeuralNets, keepRawPredictionsWhenNoFdrCutoff, i]()
+                    -> QPair<Err, QVector<float>> {
+                    if (inferenceKarnnVecs[i].isEmpty()) {
+                        return {eNoError, {}};
+                    }
+                    return predictClassiferScoresLogic(
+                        inferenceKarnnVecs[i],
+                        &fdrcLassifierNeuralNets[i],
+                        keepRawPredictionsWhenNoFdrCutoff
+                        );
+                }));
+        }
 
-    		const QPair<Err, QVector<float>> result = predictClassiferScoresLogic(
-                inferenceKarnnVecs[i],
-                &fdrcLassifierNeuralNets[i],
-                keepRawPredictionsWhenNoFdrCutoff
-    			);
-    		e = result.first; ree;
-    		(*predictions)[i] = result.second;
-    	}
+        for (int i = 0; i < futures.size(); ++i) {
+            const QPair<Err, QVector<float>> result = futures[i].result();
+            e = result.first; ree;
+            (*predictions)[i] = result.second;
+        }
 
         // const auto applyWeightsBinder = std::bind(
         //     predictClassiferScoresLogic,
