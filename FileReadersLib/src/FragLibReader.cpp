@@ -117,6 +117,7 @@ Err FragLibReader::getFragLibReaderRows(
     const QStringList viableFileExtensions = {
             FragLibReaderNamespace::FRAG_LIB_FF_SUFFIX.toLower(),
             FragLibReaderNamespace::FRAG_LIB_TSV_FF_SUFFIX.toLower(),
+            FragLibReaderNamespace::FRAG_LIB_PARQUET_SUFFIX.toLower(),
             FragLibReaderNamespace::SPEC_LIB_CSV_FF_SUFFIX.toLower()
     };
 
@@ -147,6 +148,14 @@ Err FragLibReader::getFragLibReaderRows(
             FragLibTsvReader fragLibTsvReader;
             fragLibTsvReader.setEnableTerminalByPenultimateDecoyAnnotationShift(useAlternativeDecoys);
             e = fragLibTsvReader.getFragLibReaderRows(
+                    fragLibFilePath,
+                    fragLibReaderRows
+                    ); ree;
+    }
+    else if (fragLibFilePath.endsWith(S_GLOBAL_SETTINGS.DOT_PARQUET, Qt::CaseInsensitive)) {
+            FragLibTsvReader fragLibTsvReader;
+            fragLibTsvReader.setEnableTerminalByPenultimateDecoyAnnotationShift(useAlternativeDecoys);
+            e = fragLibTsvReader.getFragLibReaderRowsFromParquet(
                     fragLibFilePath,
                     fragLibReaderRows
                     ); ree;
@@ -182,6 +191,7 @@ Err FragLibReader::getFragLibReaderRows(
     const QStringList viableFileExtensions = {
             FragLibReaderNamespace::FRAG_LIB_FF_SUFFIX.toLower(),
             FragLibReaderNamespace::FRAG_LIB_TSV_FF_SUFFIX.toLower(),
+            FragLibReaderNamespace::FRAG_LIB_PARQUET_SUFFIX.toLower(),
             FragLibReaderNamespace::SPEC_LIB_CSV_FF_SUFFIX.toLower()
     };
 
@@ -212,6 +222,14 @@ Err FragLibReader::getFragLibReaderRows(
             FragLibTsvReader fragLibTsvReader;
             fragLibTsvReader.setEnableTerminalByPenultimateDecoyAnnotationShift(useAlternativeDecoys);
             e = fragLibTsvReader.getFragLibReaderRows(
+                    fragLibFilePath,
+                    fragLibReaderRows
+                    ); ree;
+    }
+    else if (fragLibFilePath.endsWith(S_GLOBAL_SETTINGS.DOT_PARQUET, Qt::CaseInsensitive)) {
+            FragLibTsvReader fragLibTsvReader;
+            fragLibTsvReader.setEnableTerminalByPenultimateDecoyAnnotationShift(useAlternativeDecoys);
+            e = fragLibTsvReader.getFragLibReaderRowsFromParquet(
                     fragLibFilePath,
                     fragLibReaderRows
                     ); ree;

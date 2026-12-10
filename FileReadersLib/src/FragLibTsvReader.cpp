@@ -2,6 +2,11 @@
 // Created by anichols on 2/20/24.
 //
 
+#include <arrow/api.h>
+#include <arrow/filesystem/localfs.h>
+#include <arrow/io/api.h>
+#include <parquet/arrow/reader.h>
+
 #include "FragLibTsvReader.h"
 
 #include "AminoAcids.h"
@@ -23,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <cstring>
 #include <fstream>
@@ -1297,6 +1303,429 @@ namespace {
         ERR_RETURN
     }
 
+    struct ArrowColView {
+        const std::shared_ptr<arrow::Array> *arr = nullptr;
+        arrow::Type::type typeId = arrow::Type::NA;
+    };
+
+    inline bool isNullAt(const std::shared_ptr<arrow::Array> &arr, int64_t idx) {
+        return !arr || arr->IsNull(idx);
+    }
+
+    inline double readArrowDouble(const std::shared_ptr<arrow::Array> &arr, int64_t idx, double defVal) {
+        if (isNullAt(arr, idx)) {
+            return defVal;
+        }
+        switch (arr->type_id()) {
+            case arrow::Type::DOUBLE:
+                return static_cast<const arrow::DoubleArray &>(*arr).Value(idx);
+            case arrow::Type::FLOAT:
+                return static_cast<double>(static_cast<const arrow::FloatArray &>(*arr).Value(idx));
+            case arrow::Type::INT64:
+                return static_cast<double>(static_cast<const arrow::Int64Array &>(*arr).Value(idx));
+            case arrow::Type::INT32:
+                return static_cast<double>(static_cast<const arrow::Int32Array &>(*arr).Value(idx));
+            case arrow::Type::STRING: {
+                const auto sv = static_cast<const arrow::StringArray &>(*arr).GetView(idx);
+                return parseDoubleFast(sv, defVal);
+            }
+            case arrow::Type::LARGE_STRING: {
+                const auto sv = static_cast<const arrow::LargeStringArray &>(*arr).GetView(idx);
+                return parseDoubleFast(sv, defVal);
+            }
+            default:
+                return defVal;
+        }
+    }
+
+    inline int readArrowInt(const std::shared_ptr<arrow::Array> &arr, int64_t idx, int defVal) {
+        if (isNullAt(arr, idx)) {
+            return defVal;
+        }
+        switch (arr->type_id()) {
+            case arrow::Type::INT32:
+                return static_cast<const arrow::Int32Array &>(*arr).Value(idx);
+            case arrow::Type::INT64:
+                return static_cast<int>(static_cast<const arrow::Int64Array &>(*arr).Value(idx));
+            case arrow::Type::INT16:
+                return static_cast<int>(static_cast<const arrow::Int16Array &>(*arr).Value(idx));
+            case arrow::Type::INT8:
+                return static_cast<int>(static_cast<const arrow::Int8Array &>(*arr).Value(idx));
+            case arrow::Type::UINT8:
+                return static_cast<int>(static_cast<const arrow::UInt8Array &>(*arr).Value(idx));
+            case arrow::Type::UINT16:
+                return static_cast<int>(static_cast<const arrow::UInt16Array &>(*arr).Value(idx));
+            case arrow::Type::UINT32:
+                return static_cast<int>(static_cast<const arrow::UInt32Array &>(*arr).Value(idx));
+            case arrow::Type::BOOL:
+                return static_cast<const arrow::BooleanArray &>(*arr).Value(idx) ? 1 : 0;
+            case arrow::Type::FLOAT:
+                return static_cast<int>(static_cast<const arrow::FloatArray &>(*arr).Value(idx));
+            case arrow::Type::DOUBLE:
+                return static_cast<int>(static_cast<const arrow::DoubleArray &>(*arr).Value(idx));
+            case arrow::Type::STRING: {
+                const auto sv = static_cast<const arrow::StringArray &>(*arr).GetView(idx);
+                return parseIntFast(sv, defVal);
+            }
+            case arrow::Type::LARGE_STRING: {
+                const auto sv = static_cast<const arrow::LargeStringArray &>(*arr).GetView(idx);
+                return parseIntFast(sv, defVal);
+            }
+            default:
+                return defVal;
+        }
+    }
+
+    inline int readArrowDecoy(const std::shared_ptr<arrow::Array> &arr, int64_t idx) {
+        if (isNullAt(arr, idx)) {
+            return -1;
+        }
+        switch (arr->type_id()) {
+            case arrow::Type::BOOL:
+                return static_cast<const arrow::BooleanArray &>(*arr).Value(idx) ? 1 : 0;
+            case arrow::Type::INT64:
+                return static_cast<const arrow::Int64Array &>(*arr).Value(idx) != 0 ? 1 : 0;
+            case arrow::Type::INT32:
+                return static_cast<const arrow::Int32Array &>(*arr).Value(idx) != 0 ? 1 : 0;
+            case arrow::Type::INT8:
+                return static_cast<const arrow::Int8Array &>(*arr).Value(idx) != 0 ? 1 : 0;
+            case arrow::Type::UINT8:
+                return static_cast<const arrow::UInt8Array &>(*arr).Value(idx) != 0 ? 1 : 0;
+            case arrow::Type::STRING:
+                return parseDecoyFast(static_cast<const arrow::StringArray &>(*arr).GetView(idx));
+            case arrow::Type::LARGE_STRING:
+                return parseDecoyFast(static_cast<const arrow::LargeStringArray &>(*arr).GetView(idx));
+            default:
+                return 0;
+        }
+    }
+
+    inline std::string_view readArrowStringView(const std::shared_ptr<arrow::Array> &arr, int64_t idx) {
+        if (isNullAt(arr, idx)) {
+            return {};
+        }
+        switch (arr->type_id()) {
+            case arrow::Type::STRING:
+                return static_cast<const arrow::StringArray &>(*arr).GetView(idx);
+            case arrow::Type::LARGE_STRING:
+                return static_cast<const arrow::LargeStringArray &>(*arr).GetView(idx);
+            default:
+                return {};
+        }
+    }
+
+    void parseParquetTableChunk(
+            const std::shared_ptr<arrow::Table> &table,
+            const std::vector<int> &enumToProjIdx,
+            bool hasDecoyColumn,
+            bool isFirstChunk,
+            TsvChunkResult *out
+            ) {
+        using namespace FragLibTsvReaderRowNamespace;
+
+        if (!table || table->num_rows() <= 0) {
+            return;
+        }
+
+        // Ensure each projected column is a single contiguous array via CombineChunks
+        std::vector<std::shared_ptr<arrow::Array>> cols(enumToProjIdx.size());
+        for (size_t eIdx = 0; eIdx < enumToProjIdx.size(); ++eIdx) {
+            const int pIdx = enumToProjIdx[eIdx];
+            if (pIdx >= 0) {
+                const auto chunked = table->column(pIdx);
+                if (chunked->num_chunks() == 1) {
+                    cols[eIdx] = chunked->chunk(0);
+                } else {
+                    auto combined = arrow::Concatenate(chunked->chunks());
+                    if (combined.ok()) {
+                        cols[eIdx] = std::move(combined).ValueOrDie();
+                    }
+                }
+            }
+        }
+
+        const auto &arrPrecMz = cols[static_cast<size_t>(FragLibTsvColumn::PrecursorMz)];
+        const auto &arrProdMz = cols[static_cast<size_t>(FragLibTsvColumn::ProductMz)];
+        const auto &arrTr     = cols[static_cast<size_t>(FragLibTsvColumn::TrRecalibrated)];
+        const auto &arrIm     = cols[static_cast<size_t>(FragLibTsvColumn::IonMobility)];
+        const auto &arrInt    = cols[static_cast<size_t>(FragLibTsvColumn::LibraryIntensity)];
+        const auto &arrDecoy  = cols[static_cast<size_t>(FragLibTsvColumn::Decoy)];
+        const auto &arrModPep = cols[static_cast<size_t>(FragLibTsvColumn::ModifiedPeptide)];
+        const auto &arrPrecCh = cols[static_cast<size_t>(FragLibTsvColumn::PrecursorCharge)];
+        const auto &arrFragTp = cols[static_cast<size_t>(FragLibTsvColumn::FragmentType)];
+        const auto &arrFragCh = cols[static_cast<size_t>(FragLibTsvColumn::FragmentCharge)];
+        const auto &arrFragSr = cols[static_cast<size_t>(FragLibTsvColumn::FragmentSeriesNumber)];
+        const auto &arrProt   = cols[static_cast<size_t>(FragLibTsvColumn::ProteinGroup)];
+
+        PrecursorAccum cur;
+        bool startedFirst = false;
+        bool movedFirstToComplete = false;
+        char numBuf[32];
+
+        const int64_t nRows = table->num_rows();
+        for (int64_t r = 0; r < nRows; ++r) {
+            std::string_view modPepSv = normalizeModPepSv(readArrowStringView(arrModPep, r));
+            const int precursorCharge = readArrowInt(arrPrecCh, r, -1);
+            const double productMz = readArrowDouble(arrProdMz, r, -1.0);
+            const int fragmentCharge = readArrowInt(arrFragCh, r, -1);
+
+            if (productMz > 0.0 && fragmentCharge > precursorCharge) {
+                out->droppedFragmentChargeCount++;
+                out->precursorsWithDroppedFragmentCharge.insert(
+                    QString::fromUtf8(modPepSv.data(), static_cast<int>(modPepSv.size()))
+                    + QLatin1Char('|')
+                    + QString::number(precursorCharge)
+                );
+                continue;
+            }
+
+            if (!cur.hasData) {
+                cur.reset(modPepSv, precursorCharge);
+                startedFirst = true;
+            } else if (cur.precursorCharge != precursorCharge || cur.modPep != modPepSv) {
+                if (!isFirstChunk && !movedFirstToComplete) {
+                    out->hasFirst = true;
+                    out->singlePrecursor = false;
+                    out->first = std::move(cur);
+                    movedFirstToComplete = true;
+                } else {
+                    FragLibReaderRow row;
+                    if (cur.finalize(&row)) {
+                        out->completeRows.push_back(std::move(row));
+                    }
+                }
+                cur.reset(modPepSv, precursorCharge);
+            }
+
+            if (productMz < 1.0) {
+                continue;
+            }
+
+            const double precursorMz = readArrowDouble(arrPrecMz, r, -1.0);
+            const double trRecal = readArrowDouble(arrTr, r, -1.0);
+            const double ionMob = readArrowDouble(arrIm, r, -1.0);
+            const double libInt = readArrowDouble(arrInt, r, -1.0);
+            const int decoy = !hasDecoyColumn ? 0 : readArrowDecoy(arrDecoy, r);
+            const int fragSerNum = readArrowInt(arrFragSr, r, -1);
+            const std::string_view fragTypeSv = readArrowStringView(arrFragTp, r);
+            const std::string_view protGrpSv = readArrowStringView(arrProt, r);
+
+            if (fragmentCharge > 0) {
+                if (!cur.labelsBuf.empty()) {
+                    cur.labelsBuf.push_back(';');
+                }
+                cur.labelsBuf.append(fragTypeSv.data(), fragTypeSv.size());
+                const auto serRes = std::to_chars(numBuf, numBuf + sizeof(numBuf), fragSerNum);
+                cur.labelsBuf.append(numBuf, serRes.ptr);
+                if (fragmentCharge != 1) {
+                    cur.labelsBuf.push_back('^');
+                    const auto chRes = std::to_chars(numBuf, numBuf + sizeof(numBuf), fragmentCharge);
+                    cur.labelsBuf.append(numBuf, chRes.ptr);
+                }
+            }
+
+            cur.mzVals.push_back(static_cast<float>(productMz));
+            cur.intensityVals.push_back(static_cast<float>(libInt));
+            cur.iRT = static_cast<float>(trRecal);
+            cur.iM = static_cast<float>(ionMob);
+            cur.precursorMz = static_cast<float>(precursorMz);
+            cur.decoy = decoy;
+            cur.proteinGroups.assign(protGrpSv.data(), protGrpSv.size());
+        }
+
+        if (cur.hasData) {
+            if (!isFirstChunk && startedFirst && !movedFirstToComplete) {
+                out->hasFirst = true;
+                out->singlePrecursor = true;
+                out->first = std::move(cur);
+            } else {
+                out->hasLast = true;
+                out->last = std::move(cur);
+            }
+        }
+    }
+
+    template <typename Container>
+    Err readParquetTsvFormat(
+            const QString &parquetFilePath,
+            bool enableTerminalByPenultimateDecoyAnnotationShift,
+            Container *fragLibReaderRows
+            ) {
+        ERR_INIT
+        using namespace FragLibTsvReaderRowNamespace;
+
+        arrow::fs::LocalFileSystem fileSystem;
+        auto fileRes = fileSystem.OpenInputFile(parquetFilePath.toStdString());
+        if (!fileRes.ok()) {
+            return Error::eFileError;
+        }
+        const std::shared_ptr<arrow::io::RandomAccessFile> input = std::move(fileRes).ValueOrDie();
+        auto readerRes = parquet::arrow::OpenFile(input, arrow::default_memory_pool());
+        if (!readerRes.ok()) {
+            return Error::eFileError;
+        }
+        std::unique_ptr<parquet::arrow::FileReader> arrowReader = std::move(readerRes).ValueOrDie();
+
+        std::shared_ptr<arrow::Schema> schema;
+        if (!arrowReader->GetSchema(&schema).ok() || !schema) {
+            return Error::eError;
+        }
+
+        QVector<QString> header;
+        header.reserve(schema->num_fields());
+        for (int i = 0; i < schema->num_fields(); ++i) {
+            header.push_back(QString::fromStdString(schema->field(i)->name()));
+        }
+
+        // Fall back to pre-grouped .fragLibFF Parquet format if this parquet file uses that schema
+        if (header.contains(FragLibReaderNamespace::PEP_SEQ_CHRG_KEY)
+            && header.contains(FragLibReaderNamespace::MZ_VALS)
+            && header.contains(FragLibReaderNamespace::INTENSITY_VALS)) {
+            arrowReader.reset();
+            return ParquetReader::read(parquetFilePath, fragLibReaderRows);
+        }
+
+        const QVector<FragLibTsvColumnBinding> headerColumns = buildHeaderColumns(header);
+        e = ErrorUtils::isTrue(!headerColumns.isEmpty()); ree;
+        const bool hasDecoyColumn = hasHeaderColumn(headerColumns, FragLibTsvColumn::Decoy);
+        if (!hasDecoyColumn) {
+            qWarning() << qPrintable(S_GLOBAL_TIMER.elapsed())
+                       << "Library Parquet is missing the" << DECOY
+                       << "column; assuming all entries are non-decoys";
+        }
+
+        std::vector<int> projectedColIndices;
+        projectedColIndices.reserve(static_cast<size_t>(headerColumns.size()));
+        std::vector<int> enumToProjIdx(12, -1);
+        for (const FragLibTsvColumnBinding &b : headerColumns) {
+            const int projIdx = static_cast<int>(projectedColIndices.size());
+            projectedColIndices.push_back(b.headerIndex);
+            enumToProjIdx[static_cast<size_t>(b.column)] = projIdx;
+        }
+
+        const int numRowGroups = arrowReader->num_row_groups();
+        if (numRowGroups <= 0) {
+            ERR_RETURN
+        }
+
+        std::vector<TsvChunkResult> results(static_cast<size_t>(numRowGroups));
+        if (numRowGroups == 1) {
+            std::shared_ptr<arrow::Table> table;
+            if (!arrowReader->ReadRowGroup(0, projectedColIndices, &table).ok()) {
+                return Error::eError;
+            }
+            parseParquetTableChunk(table, enumToProjIdx, hasDecoyColumn, true, &results[0]);
+        } else {
+            arrowReader.reset();
+            const int threads = std::max(1, std::min(numRowGroups, ParallelUtils::globalThreadPoolThreadCount()));
+            std::atomic<int> nextRg{0};
+            std::atomic<bool> hadError{false};
+            const std::string pathStd = parquetFilePath.toStdString();
+
+            QVector<QFuture<void>> futures;
+            futures.reserve(threads);
+            for (int t = 0; t < threads; ++t) {
+                futures.push_back(QtConcurrent::run([&]() {
+                    arrow::fs::LocalFileSystem localFs;
+                    auto localIn = localFs.OpenInputFile(pathStd);
+                    if (!localIn.ok()) {
+                        hadError.store(true, std::memory_order_relaxed);
+                        return;
+                    }
+                    auto localReaderRes = parquet::arrow::OpenFile(std::move(localIn).ValueOrDie(), arrow::default_memory_pool());
+                    if (!localReaderRes.ok()) {
+                        hadError.store(true, std::memory_order_relaxed);
+                        return;
+                    }
+                    std::unique_ptr<parquet::arrow::FileReader> localReader = std::move(localReaderRes).ValueOrDie();
+                    while (!hadError.load(std::memory_order_relaxed)) {
+                        const int rg = nextRg.fetch_add(1, std::memory_order_relaxed);
+                        if (rg >= numRowGroups) {
+                            break;
+                        }
+                        std::shared_ptr<arrow::Table> table;
+                        if (!localReader->ReadRowGroup(rg, projectedColIndices, &table).ok()) {
+                            hadError.store(true, std::memory_order_relaxed);
+                            return;
+                        }
+                        parseParquetTableChunk(table, enumToProjIdx, hasDecoyColumn, rg == 0, &results[static_cast<size_t>(rg)]);
+                    }
+                }));
+            }
+            for (QFuture<void> &f : futures) {
+                f.waitForFinished();
+            }
+            if (hadError.load(std::memory_order_relaxed)) {
+                return Error::eError;
+            }
+        }
+
+        int estimatedRows = 2;
+        int droppedFragmentChargeCount = 0;
+        QSet<QString> precursorsWithDroppedFragmentCharge;
+        for (const TsvChunkResult &r : results) {
+            estimatedRows += r.completeRows.size() + 2;
+            droppedFragmentChargeCount += r.droppedFragmentChargeCount;
+            precursorsWithDroppedFragmentCharge.unite(r.precursorsWithDroppedFragmentCharge);
+        }
+        fragLibReaderRows->reserve(estimatedRows);
+
+        PrecursorAccum active;
+        for (TsvChunkResult &r : results) {
+            if (r.hasFirst) {
+                if (active.hasData && active.precursorCharge == r.first.precursorCharge && active.modPep == r.first.modPep) {
+                    active.mergeFrom(r.first);
+                } else {
+                    if (active.hasData) {
+                        FragLibReaderRow row;
+                        if (active.finalize(&row)) {
+                            fragLibReaderRows->push_back(std::move(row));
+                        }
+                    }
+                    active = std::move(r.first);
+                }
+                if (!r.singlePrecursor) {
+                    FragLibReaderRow row;
+                    if (active.finalize(&row)) {
+                        fragLibReaderRows->push_back(std::move(row));
+                    }
+                    active.hasData = false;
+                }
+            }
+            for (FragLibReaderRow &row : r.completeRows) {
+                fragLibReaderRows->push_back(std::move(row));
+            }
+            if (r.hasLast) {
+                active = std::move(r.last);
+            }
+        }
+        if (active.hasData) {
+            FragLibReaderRow row;
+            if (active.finalize(&row)) {
+                fragLibReaderRows->push_back(std::move(row));
+            }
+        }
+
+        if (!fragLibReaderRows->isEmpty()
+            && (fragLibReaderRows->front().ionLabels.contains("-1^") || fragLibReaderRows->front().ionLabels.isEmpty())) {
+            e = addIonLabelInformation(
+                    fragLibReaderRows,
+                    enableTerminalByPenultimateDecoyAnnotationShift
+                    ); ree;
+        }
+
+        if (droppedFragmentChargeCount > 0) {
+            qWarning() << qPrintable(S_GLOBAL_TIMER.elapsed())
+                       << "Dropped"
+                       << droppedFragmentChargeCount
+                       << "fragments across"
+                       << precursorsWithDroppedFragmentCharge.size()
+                       << "precursors because fragment charge exceeded precursor charge while reading Parquet library";
+        }
+
+        ERR_RETURN
+    }
+
 }//namespace
 Err FragLibTsvReader::getFragLibReaderRows(
         const QString &tsvFilePath,
@@ -1352,6 +1781,52 @@ Err FragLibTsvReader::getFragLibReaderRows(
     fragLibReaderRows->clear();
 
     return readTsvMapped(tsvFilePath, m_enableTerminalByPenultimateDecoyAnnotationShift, fragLibReaderRows);
+}
+
+Err FragLibTsvReader::getFragLibReaderRowsFromParquet(
+        const QString &parquetFilePath,
+        QList<FragLibReaderRow> *fragLibReaderRows
+        ) {
+
+    ERR_INIT
+
+    e = ErrorUtils::fileExists(parquetFilePath); ree;
+
+    m_tsvFilePath = parquetFilePath;
+    m_fragLibReaderRows.clear();
+
+    QFileInfo fi(parquetFilePath);
+    e = ErrorUtils::isTrue(
+            fi.suffix().compare(FragLibReaderNamespace::FRAG_LIB_PARQUET_SUFFIX, Qt::CaseInsensitive) == 0,
+            eFileIncorrectTypeError
+    ); ree;
+
+    fragLibReaderRows->clear();
+
+    return readParquetTsvFormat(parquetFilePath, m_enableTerminalByPenultimateDecoyAnnotationShift, fragLibReaderRows);
+}
+
+Err FragLibTsvReader::getFragLibReaderRowsFromParquet(
+        const QString &parquetFilePath,
+        QVector<FragLibReaderRow> *fragLibReaderRows
+        ) {
+
+    ERR_INIT
+
+    e = ErrorUtils::fileExists(parquetFilePath); ree;
+
+    m_tsvFilePath = parquetFilePath;
+    m_fragLibReaderRows.clear();
+
+    QFileInfo fi(parquetFilePath);
+    e = ErrorUtils::isTrue(
+            fi.suffix().compare(FragLibReaderNamespace::FRAG_LIB_PARQUET_SUFFIX, Qt::CaseInsensitive) == 0,
+            eFileIncorrectTypeError
+    ); ree;
+
+    fragLibReaderRows->clear();
+
+    return readParquetTsvFormat(parquetFilePath, m_enableTerminalByPenultimateDecoyAnnotationShift, fragLibReaderRows);
 }
 
 void FragLibTsvReader::setEnableTerminalByPenultimateDecoyAnnotationShift(bool enable) {

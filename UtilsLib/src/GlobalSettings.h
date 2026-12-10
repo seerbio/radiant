@@ -103,6 +103,7 @@ public:
     const QString DOT_PRQ_DF = QStringLiteral(".prqDF");
     const QString DOT_PRQ_FF = QStringLiteral(".prqFF");
     const QString DOT_PEPLIB = QStringLiteral(".pepLib");
+    const QString DOT_PARQUET = QStringLiteral(".parquet");
     const QString DOT_PSM = QStringLiteral(".psm");
     const QString DOT_SPECLIB = QStringLiteral(".speclib");
     const QString DOT_TSV = QStringLiteral(".tsv");
