@@ -294,13 +294,15 @@ Err DiscriminantScoretron::trainLDAClassifier(
     const QPair<QVector<FeaturesArrayTargets*>, QVector<FeaturesArrayDecoys*>> unzipped
                                                         = ParallelUtils::unZip(targetDecoyCandidateScoresPair);
 
+    constexpr int kFixedLdaCovarianceTranches = 32;
     QVector<QVector<float>> A;
     QVector<float> b;
     e = ClassifierWeightsManager::buildDataClassifier2(
         unzipped.first,
         unzipped.second,
         &A,
-        &b
+        &b,
+        kFixedLdaCovarianceTranches
         ); ree;
 
     e = ClassifierWeightsManager::fitWeights(
