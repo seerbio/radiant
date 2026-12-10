@@ -10,6 +10,8 @@
 #include <QScopedPointer>
 #include <QVector>
 
+#include <cstdint>
+
 
 class PYTORCHLIB_EXPORTS CandidateClassifier {
 
@@ -46,6 +48,21 @@ public:
             bool shuffleEachEpoch = false
             ) const;
 
+    [[nodiscard]] bool trainCandidateClassifierFlat(
+            const float *xFlat,
+            const float *yFlat,
+            int64_t numRows,
+            int inputSize,
+            int epochsMax,
+            int batchSize,
+            double learningRate,
+            int seed,
+            double nodeFraction,
+            float focalLossGamma,
+            int verbosity,
+            bool shuffleEachEpoch = false
+            ) const;
+
     /*!
     * @brief   Principal method for using the trained classifier to predict outcomes for given inputs.
     * @param   xData: The input data for making predictions, where each item in the outer vector corresponds to a single data point in the high-dimension data space.
@@ -56,6 +73,13 @@ public:
     */
     bool predict(
             const QVector<QVector<float>> &xData,
+            QVector<float> *predictions
+            ) const;
+
+    bool predictFlat(
+            const float *xFlat,
+            int64_t numRows,
+            int inputSize,
             QVector<float> *predictions
             ) const;
 

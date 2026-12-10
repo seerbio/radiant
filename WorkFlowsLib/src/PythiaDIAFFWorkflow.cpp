@@ -1698,50 +1698,69 @@ namespace {
         const int batchSize = std::min(batchSizeMin, std::max(1, static_cast<int>(trainingSize / 100.0)));
         qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "Batch Size:" << batchSize;
 
-        QVector<NeuralNetworkTrainingFoldInput> trainingFoldInputs(karnnNNTargetsNormTranched.size());
-    	inferenceKarnnVecs->resize(karnnNNTargetsNormTranched.size());
-
-    	for (int i = 0; i < karnnNNTargetsNormTranched.size(); i++) {
-            trainingFoldInputs[i].seed = useFoldSpecificSeeds
-                                             ? seed + i + 1
-                                             : S_GLOBAL_SETTINGS.NUMBER_OF_THE_BEAST;
-    		for (int j = 0; j < karnnNNTargetsNormTranched.size(); j++) {
-
-    			const QVector<KarnnNNTarget> &karnnNNTargetsNorm = karnnNNTargetsNormTranched.at(j);
-
-    			QVector<QVector<float>> xData;
-    			QVector<float> yData;
-
-    			if (i == j) {
-    				(*inferenceKarnnVecs)[i] = karnnNNTargetsNorm;
-    				continue;
-    			}
-
-    			for (const KarnnNNTarget &kt : karnnNNTargetsNorm) {
-    				xData.push_back(kt.scoreVecNormalized);
-    				yData.push_back(get_nn_decoy_label(kt));
-    			}
-
-                trainingFoldInputs[i].trainingVecs.first.append(xData);
-                trainingFoldInputs[i].trainingVecs.second.append(yData);
-    		}
-    	}
-
-// #define WRITENN_NORM
-#ifdef WRITENN_NORM
-        QFile file("nn_train_data.csv");
-        if (!file.open(QIODevice::WriteOnly)) {
-            rrr(eFileError)
-        }
-        QDataStream out(&file);
-        out << xData;
-        out << yData;
-        file.close();
-#endif
+        const int numFolds = karnnNNTargetsNormTranched.size();
+    	inferenceKarnnVecs->resize(numFolds);
 
         if (pythiaParameters.parallelNeuralNets) {
-            QVector<FDRCLassifierNeuralNet> foldClassifiers(trainingFoldInputs.size());
-            for (int fold = 0; fold < trainingFoldInputs.size(); ++fold) {
+            int inputSize = 0;
+            for (int f = 0; f < numFolds; ++f) {
+                if (!karnnNNTargetsNormTranched.at(f).isEmpty()) {
+                    inputSize = karnnNNTargetsNormTranched.at(f).first().scoreVecNormalized.size();
+                    break;
+                }
+            }
+
+            std::vector<std::vector<float>> foldXFlat(static_cast<size_t>(numFolds));
+            std::vector<std::vector<float>> foldYFlat(static_cast<size_t>(numFolds));
+            std::vector<int64_t> foldNumRows(static_cast<size_t>(numFolds), 0);
+            std::vector<int> foldSeeds(static_cast<size_t>(numFolds), S_GLOBAL_SETTINGS.NUMBER_OF_THE_BEAST);
+
+            for (int i = 0; i < numFolds; ++i) {
+                (*inferenceKarnnVecs)[i] = karnnNNTargetsNormTranched.at(i);
+                foldSeeds[static_cast<size_t>(i)] = useFoldSpecificSeeds
+                    ? seed + i + 1
+                    : S_GLOBAL_SETTINGS.NUMBER_OF_THE_BEAST;
+                int64_t rows = 0;
+                for (int j = 0; j < numFolds; ++j) {
+                    if (i != j) {
+                        rows += karnnNNTargetsNormTranched.at(j).size();
+                    }
+                }
+                foldNumRows[static_cast<size_t>(i)] = rows;
+                foldXFlat[static_cast<size_t>(i)].resize(static_cast<size_t>(rows) * static_cast<size_t>(inputSize));
+                foldYFlat[static_cast<size_t>(i)].resize(static_cast<size_t>(rows));
+            }
+
+            QVector<QFuture<void>> prepFuts;
+            prepFuts.reserve(numFolds);
+            for (int i = 0; i < numFolds; ++i) {
+                prepFuts.push_back(QtConcurrent::run([&, i]() {
+                    float *xDst = foldXFlat[static_cast<size_t>(i)].data();
+                    float *yDst = foldYFlat[static_cast<size_t>(i)].data();
+                    int64_t writeRow = 0;
+                    for (int j = 0; j < numFolds; ++j) {
+                        if (i == j) {
+                            continue;
+                        }
+                        const QVector<KarnnNNTarget> &tr = karnnNNTargetsNormTranched.at(j);
+                        for (int r = 0; r < tr.size(); ++r) {
+                            const KarnnNNTarget &kt = tr.at(r);
+                            std::memcpy(
+                                xDst + writeRow * inputSize,
+                                kt.scoreVecNormalized.constData(),
+                                static_cast<size_t>(inputSize) * sizeof(float));
+                            yDst[writeRow] = get_nn_decoy_label(kt);
+                            ++writeRow;
+                        }
+                    }
+                }));
+            }
+            for (auto &pf : prepFuts) {
+                pf.waitForFinished();
+            }
+
+            QVector<FDRCLassifierNeuralNet> foldClassifiers(numFolds);
+            for (int fold = 0; fold < numFolds; ++fold) {
                 e = foldClassifiers[fold].init(
                         pythiaParameters.epochs,
                         pythiaParameters.neuralNetEnsembleSize,
@@ -1754,15 +1773,29 @@ namespace {
                         ); ree;
             }
 
-            QVector<NeuralNetworkEnsembleTrainingTask> tasks;
-            tasks.reserve(trainingFoldInputs.size() * pythiaParameters.neuralNetEnsembleSize);
-            for (int fold = 0; fold < trainingFoldInputs.size(); ++fold) {
+            struct FlatEnsembleTask {
+                const float *xFlat = nullptr;
+                const float *yFlat = nullptr;
+                int64_t numRows = 0;
+                int inputSize = 0;
+                const FDRCLassifierNeuralNet *classifier = nullptr;
+                int seed = S_GLOBAL_SETTINGS.NUMBER_OF_THE_BEAST;
+                int fold = -1;
+                int bag = -1;
+                int verbosity = 0;
+            };
+
+            QVector<FlatEnsembleTask> tasks;
+            tasks.reserve(numFolds * pythiaParameters.neuralNetEnsembleSize);
+            for (int fold = 0; fold < numFolds; ++fold) {
                 for (int bag = 0; bag < pythiaParameters.neuralNetEnsembleSize; ++bag) {
-                    NeuralNetworkEnsembleTrainingTask task;
-                    task.xData = &trainingFoldInputs[fold].trainingVecs.first;
-                    task.yData = &trainingFoldInputs[fold].trainingVecs.second;
+                    FlatEnsembleTask task;
+                    task.xFlat = foldXFlat[static_cast<size_t>(fold)].data();
+                    task.yFlat = foldYFlat[static_cast<size_t>(fold)].data();
+                    task.numRows = foldNumRows[static_cast<size_t>(fold)];
+                    task.inputSize = inputSize;
                     task.classifier = &foldClassifiers[fold];
-                    task.seed = trainingFoldInputs[fold].seed;
+                    task.seed = foldSeeds[static_cast<size_t>(fold)];
                     task.fold = fold;
                     task.bag = bag;
                     task.verbosity = pythiaParameters.verbosity;
@@ -1776,13 +1809,15 @@ namespace {
 
             QVector<QFuture<QPair<Err, CandidateClassifier *>>> futures;
             futures.reserve(tasks.size());
-            for (const NeuralNetworkEnsembleTrainingTask &task : tasks) {
+            for (const FlatEnsembleTask &task : tasks) {
                 futures.push_back(QtConcurrent::run(
                         &trainingPool,
                         [task]() {
-                            return task.classifier->trainSingleNeuralNet(
-                                    *task.xData,
-                                    *task.yData,
+                            return task.classifier->trainSingleNeuralNetFlat(
+                                    task.xFlat,
+                                    task.yFlat,
+                                    task.numRows,
+                                    task.inputSize,
                                     task.seed,
                                     task.bag,
                                     task.verbosity
@@ -1814,7 +1849,28 @@ namespace {
             }
         }
         else {
-			for (int i = 0; i < karnnNNTargetsNormTranched.size(); i++) {
+            QVector<NeuralNetworkTrainingFoldInput> trainingFoldInputs(numFolds);
+            for (int i = 0; i < numFolds; i++) {
+                trainingFoldInputs[i].seed = useFoldSpecificSeeds
+                                                 ? seed + i + 1
+                                                 : S_GLOBAL_SETTINGS.NUMBER_OF_THE_BEAST;
+                for (int j = 0; j < numFolds; j++) {
+                    const QVector<KarnnNNTarget> &karnnNNTargetsNorm = karnnNNTargetsNormTranched.at(j);
+                    if (i == j) {
+                        (*inferenceKarnnVecs)[i] = karnnNNTargetsNorm;
+                        continue;
+                    }
+                    QVector<QVector<float>> xData;
+                    QVector<float> yData;
+                    for (const KarnnNNTarget &kt : karnnNNTargetsNorm) {
+                        xData.push_back(kt.scoreVecNormalized);
+                        yData.push_back(get_nn_decoy_label(kt));
+                    }
+                    trainingFoldInputs[i].trainingVecs.first.append(xData);
+                    trainingFoldInputs[i].trainingVecs.second.append(yData);
+                }
+            }
+			for (int i = 0; i < numFolds; i++) {
 				const QPair<Err, FDRCLassifierNeuralNet> result = trainNeuralNetworkLogic(
                     trainingFoldInputs[i],
 					pythiaParameters,
@@ -1839,17 +1895,24 @@ namespace {
 
         QVector<float> predictions;
 
-        QVector<QVector<float>> xData;
-        xData.reserve(karnnNNTargetsNorm.size());
+        const int64_t nRows = karnnNNTargetsNorm.size();
+        const int inputSize = (nRows > 0) ? karnnNNTargetsNorm.first().scoreVecNormalized.size() : 0;
+        std::vector<float> xFlat(static_cast<size_t>(nRows) * static_cast<size_t>(inputSize));
         QVector<float> yData;
-        yData.reserve(karnnNNTargetsNorm.size());
-        for (const KarnnNNTarget &kt : karnnNNTargetsNorm) {
-            xData.push_back(kt.scoreVecNormalized);
-            yData.push_back(get_nn_decoy_label(kt));
+        yData.resize(static_cast<int>(nRows));
+        for (int64_t i = 0; i < nRows; ++i) {
+            const KarnnNNTarget &kt = karnnNNTargetsNorm.at(static_cast<int>(i));
+            std::memcpy(
+                xFlat.data() + i * inputSize,
+                kt.scoreVecNormalized.constData(),
+                static_cast<size_t>(inputSize) * sizeof(float));
+            yData[static_cast<int>(i)] = get_nn_decoy_label(kt);
         }
 
-        e = fdrcLassifierNeuralNet->predictBaggedClassifiers(
-            xData,
+        e = fdrcLassifierNeuralNet->predictBaggedClassifiersFlat(
+            xFlat.data(),
+            nRows,
+            inputSize,
             &predictions
             ); rree;
 

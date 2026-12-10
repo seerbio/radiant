@@ -161,6 +161,54 @@ QPair<Err, CandidateClassifier *> FDRCLassifierNeuralNet::trainSingleNeuralNet(
     return {eNoError, candidateClassifier};
 }
 
+QPair<Err, CandidateClassifier *> FDRCLassifierNeuralNet::trainSingleNeuralNetFlat(
+        const float *xFlat,
+        const float *yFlat,
+        int64_t numRows,
+        int inputSize,
+        int seed,
+        int bag,
+        int verbosity
+        ) const {
+
+    ERR_INIT
+
+    e = ErrorUtils::isTrue(m_isInit);
+    if (e) {
+        return {e, nullptr};
+    }
+    e = ErrorUtils::isTrue(xFlat != nullptr && yFlat != nullptr && numRows > 0 && inputSize > 0);
+    if (e) {
+        return {e, nullptr};
+    }
+    e = ErrorUtils::isTrue(bag >= 0 && bag < m_baggingSize);
+    if (e) {
+        return {e, nullptr};
+    }
+
+    auto *candidateClassifier = new CandidateClassifier();
+    const bool trainingCompletedNoErrors = candidateClassifier->trainCandidateClassifierFlat(
+            xFlat,
+            yFlat,
+            numRows,
+            inputSize,
+            m_epochs,
+            m_batchSize,
+            m_learningRate,
+            bag + S_GLOBAL_SETTINGS.NUMBER_OF_THE_BEAST + seed,
+            m_nodesFraction,
+            m_focalLossGamma,
+            verbosity,
+            m_shuffleEachEpoch
+            );
+    if (!trainingCompletedNoErrors) {
+        delete candidateClassifier;
+        return {eError, nullptr};
+    }
+
+    return {eNoError, candidateClassifier};
+}
+
 Err FDRCLassifierNeuralNet::appendCandidateClassifier(CandidateClassifier *candidateClassifier) {
 
     ERR_INIT
@@ -317,6 +365,39 @@ Err FDRCLassifierNeuralNet::predictBaggedClassifiers(
     const QVector<double> vD = EigenUtils::convertEigenVectorToQVector(predictionsSum);
 
     *meanPredictions = QVector<float>(vD.begin(), vD.end());
+
+    ERR_RETURN
+}
+
+Err FDRCLassifierNeuralNet::predictBaggedClassifiersFlat(
+        const float *xFlat,
+        int64_t numRows,
+        int inputSize,
+        QVector<float> *meanPredictions
+        ) {
+
+    ERR_INIT
+    e = ErrorUtils::isNotEmpty(m_candidateClassifiers); ree;
+    e = ErrorUtils::isTrue(xFlat != nullptr && numRows > 0 && inputSize > 0); ree;
+
+    std::vector<double> predictionsSum(static_cast<size_t>(numRows), 0.0);
+
+    for (const CandidateClassifier *cc : m_candidateClassifiers) {
+        QVector<float> predictions;
+        const bool predictionOK = cc->predictFlat(xFlat, numRows, inputSize, &predictions);
+        e = ErrorUtils::isTrue(predictionOK); ree;
+        const float *src = predictions.constData();
+        for (int64_t i = 0; i < numRows; ++i) {
+            predictionsSum[static_cast<size_t>(i)] += static_cast<double>(src[i]);
+        }
+    }
+
+    const double invBag = 1.0 / static_cast<double>(m_baggingSize);
+    meanPredictions->resize(static_cast<int>(numRows));
+    float *dst = meanPredictions->data();
+    for (int64_t i = 0; i < numRows; ++i) {
+        dst[i] = static_cast<float>(predictionsSum[static_cast<size_t>(i)] * invBag);
+    }
 
     ERR_RETURN
 }

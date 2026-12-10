@@ -161,10 +161,27 @@ public:
             int verbosity
             ) const;
 
+    QPair<Err, CandidateClassifier *> trainSingleNeuralNetFlat(
+            const float *xFlat,
+            const float *yFlat,
+            int64_t numRows,
+            int inputSize,
+            int seed,
+            int bag,
+            int verbosity
+            ) const;
+
     Err appendCandidateClassifier(CandidateClassifier *candidateClassifier);
 
     Err predictBaggedClassifiers(
             const QVector<QVector<float>> &allDataVecs,
+            QVector<float> *meanPredictions
+            );
+
+    Err predictBaggedClassifiersFlat(
+            const float *xFlat,
+            int64_t numRows,
+            int inputSize,
             QVector<float> *meanPredictions
             );
 
