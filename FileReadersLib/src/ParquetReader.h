@@ -157,6 +157,7 @@ public:
             const QVector<T> &paraquetReaderInputBaseDerivedStruct
             ) {
         QVector<QSharedPointer<ParquetReaderInputBase>> ptrs;
+        ptrs.reserve(paraquetReaderInputBaseDerivedStruct.size());
         for (const T &tr : paraquetReaderInputBaseDerivedStruct) {
             QSharedPointer<ParquetReaderInputBase> ptr(new T(tr));
             ptrs.push_back(ptr);
