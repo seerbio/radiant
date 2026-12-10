@@ -1158,10 +1158,10 @@ namespace {
         const qint64 bodyBytes = dataEnd - bodyStart;
         constexpr qint64 kMinParallelBytes = 4LL * 1024LL * 1024LL;
         int numChunks = 1;
-        if (bodyBytes >= kMinParallelBytes) {
-            const int threads = std::max(1, ParallelUtils::globalThreadPoolThreadCount());
+        const int poolThreads = std::max(1, ParallelUtils::globalThreadPoolThreadCount());
+        if (poolThreads > 1 && bodyBytes >= kMinParallelBytes) {
             const int maxBySize = static_cast<int>(bodyBytes / kMinParallelBytes);
-            numChunks = std::max(1, std::min(threads * 4, maxBySize));
+            numChunks = std::max(1, std::min(poolThreads * 4, maxBySize));
         }
 
         struct Range {
@@ -1609,15 +1609,18 @@ namespace {
         }
 
         std::vector<TsvChunkResult> results(static_cast<size_t>(numRowGroups));
-        if (numRowGroups == 1) {
-            std::shared_ptr<arrow::Table> table;
-            if (!arrowReader->ReadRowGroup(0, projectedColIndices, &table).ok()) {
-                return Error::eError;
+        const int poolThreads = std::max(1, ParallelUtils::globalThreadPoolThreadCount());
+        if (numRowGroups == 1 || poolThreads <= 1) {
+            for (int rg = 0; rg < numRowGroups; ++rg) {
+                std::shared_ptr<arrow::Table> table;
+                if (!arrowReader->ReadRowGroup(rg, projectedColIndices, &table).ok()) {
+                    return Error::eError;
+                }
+                parseParquetTableChunk(table, enumToProjIdx, hasDecoyColumn, rg == 0, &results[static_cast<size_t>(rg)]);
             }
-            parseParquetTableChunk(table, enumToProjIdx, hasDecoyColumn, true, &results[0]);
         } else {
             arrowReader.reset();
-            const int threads = std::max(1, std::min(numRowGroups, ParallelUtils::globalThreadPoolThreadCount()));
+            const int threads = std::max(1, std::min(numRowGroups, poolThreads));
             std::atomic<int> nextRg{0};
             std::atomic<bool> hadError{false};
             const std::string pathStd = parquetFilePath.toStdString();
