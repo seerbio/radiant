@@ -490,10 +490,42 @@ Err TargetDecoyCandidatePairScoretron2::buildMzTargetKeyVsMsFrames() {
         m_mzTargetKeyVsMsFramePntr[it.key()] = nullptr;
     }
 
-    for (auto it = m_diaTargetFrames.begin(); it != m_diaTargetFrames.end(); ++it) {
-        auto *msFrame = new MsFrame();
-        e = msFrame->init(it.value(), m_scanNumberVsScanTime); ree;
-        m_mzTargetKeyVsMsFramePntr.insert(it.key(), msFrame);
+    struct FrameInitItem {
+        MzTargetKey key;
+        const QMap<ScanNumber, ScanPoints*> *scanPoints = nullptr;
+    };
+    QVector<FrameInitItem> items;
+    items.reserve(m_diaTargetFrames.size());
+    for (auto it = m_diaTargetFrames.constBegin(); it != m_diaTargetFrames.constEnd(); ++it) {
+        items.push_back({it.key(), &it.value()});
+    }
+
+    const QMap<ScanNumber, ScanTime> *scanTimePtr = &m_scanNumberVsScanTime;
+    QVector<QFuture<QPair<Err, MsFrame*>>> futures;
+    futures.reserve(items.size());
+    for (const FrameInitItem &item : items) {
+        const QMap<ScanNumber, ScanPoints*> *scanPointsPtr = item.scanPoints;
+        futures.push_back(QtConcurrent::run([scanPointsPtr, scanTimePtr]() -> QPair<Err, MsFrame*> {
+            auto *msFrame = new MsFrame();
+            const Err err = msFrame->init(*scanPointsPtr, *scanTimePtr);
+            if (err != eNoError) {
+                delete msFrame;
+                return {err, nullptr};
+            }
+            return {eNoError, msFrame};
+        }));
+    }
+
+    for (int i = 0; i < items.size(); ++i) {
+        const QPair<Err, MsFrame*> result = futures[i].result();
+        if (result.first != eNoError) {
+            e = result.first;
+            for (int j = i + 1; j < items.size(); ++j) {
+                delete futures[j].result().second;
+            }
+            return e;
+        }
+        m_mzTargetKeyVsMsFramePntr.insert(items.at(i).key, result.second);
     }
 
     ERR_RETURN
