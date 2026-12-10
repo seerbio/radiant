@@ -38,6 +38,9 @@
 #include <QtConcurrent/QtConcurrent>
 
 #include <algorithm>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "PythiaDIAFFWorkflowAlgos/PythiaDIAFFWorkflowSharedMethods.h"
 
@@ -343,13 +346,10 @@ namespace {
         const QVector<CandidateScores*> &candidateScoresPntrs,
         bool writeShortReport,
         const QString &outputFolderPath,
-        MsReaderPointerAcc *msReaderPointerAcc
+        const QString &msDataFilePath,
+        bool includeIonMobility
         ) {
         ERR_INIT
-
-        const bool includeIonMobility = msReaderPointerAcc != nullptr
-            && !msReaderPointerAcc->ptr.isNull()
-            && msReaderPointerAcc->ptr->hasIonMobility();
 
         if (writeShortReport) {
 
@@ -363,7 +363,7 @@ namespace {
                     }
                     );
 
-            QString resultsFilePath = msReaderPointerAcc->ptr->filePath() + S_GLOBAL_SETTINGS.DOT_RADIANT_DIA_FILE_EXTENSION;
+            QString resultsFilePath = msDataFilePath + S_GLOBAL_SETTINGS.DOT_RADIANT_DIA_FILE_EXTENSION;
 
             if (!outputFolderPath.isEmpty()) {
                 const QFileInfo fileInfo(resultsFilePath);
@@ -385,7 +385,7 @@ namespace {
                 }
                 );
 
-        QString resultsFilePath = msReaderPointerAcc->ptr->filePath() + S_GLOBAL_SETTINGS.DOT_RADIANT_DIA_FILE_EXTENSION;
+        QString resultsFilePath = msDataFilePath + S_GLOBAL_SETTINGS.DOT_RADIANT_DIA_FILE_EXTENSION;
 
         if (!outputFolderPath.isEmpty()) {
             const QFileInfo fileInfo(resultsFilePath);
@@ -737,11 +737,22 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
         = alignMs1ScanTimes && !msReaderPointerAcc.ptr->hasIonMobility();
     e = m_targetDecoyCandidatePairScoretron.setPythiaParameters(m_pythiaParameters); ree;
 
+    const QString msFilePathForOutput = msReaderPointerAcc.ptr->filePath();
+    const bool includeIonMobilityForOutput = msReaderPointerAcc.ptr->hasIonMobility();
+
     int targetCountBelowFDRThreshold;
     e = mainAnalysis(
         &msReaderPointerAcc,
         &targetCountBelowFDRThreshold
      ); ree;
+
+    // Release raw MS1/MS2 scan points and scoring frames before fragment competition,
+    // neural network training, and Parquet output so peak RSS does not stack them.
+    m_targetDecoyCandidatePairScoretron.releaseScoringData();
+    msReaderPointerAcc.ptr->closeFile();
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
 
     QVector<CandidateScores*> candidateScoresTargetsAndDecoys;
     e = PythiaDIAFFWorkflowSharedMethods::buildCandidateScoresPtrs(
@@ -886,7 +897,8 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
             candidateScoreClassifierPntrs,
             m_pythiaParameters.shortReport,
             m_outputFolderPath,
-            &msReaderPointerAcc
+            msFilePathForOutput,
+            includeIonMobilityForOutput
             ); ree;
     }
 
