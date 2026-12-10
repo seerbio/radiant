@@ -396,6 +396,96 @@ Err ParquetReader::Private::writeDataToParquet(
     ERR_RETURN
 }
 
+Err ParquetReader::writeTypedColumns(
+        std::vector<ParquetTypedColumn> *columns,
+        const QString &outputFilePath
+        ) {
+
+    ERR_INIT
+
+    e = ErrorUtils::isTrue(columns != nullptr && !columns->empty()); ree;
+    e = ErrorUtils::isNotEmpty(outputFilePath); ree;
+
+    // Sort columns alphabetically to match QMap<QString, QVariant> schema ordering identically.
+    std::sort(columns->begin(), columns->end(), [](const ParquetTypedColumn &a, const ParquetTypedColumn &b) {
+        return a.name < b.name;
+    });
+
+    const int colCount = static_cast<int>(columns->size());
+    std::vector<std::shared_ptr<arrow::Field>> fields(static_cast<std::size_t>(colCount));
+    for (int i = 0; i < colCount; ++i) {
+        const ParquetTypedColumn &col = (*columns)[static_cast<std::size_t>(i)];
+        std::shared_ptr<arrow::DataType> dt;
+        switch (col.kind) {
+            case ParquetTypedColumn::Kind::Int64:   dt = arrow::int64(); break;
+            case ParquetTypedColumn::Kind::Float32: dt = arrow::float32(); break;
+            case ParquetTypedColumn::Kind::Float64: dt = arrow::float64(); break;
+            case ParquetTypedColumn::Kind::Utf8:    dt = arrow::utf8(); break;
+        }
+        fields[static_cast<std::size_t>(i)] = arrow::field(col.name.toStdString(), dt);
+    }
+
+    QVector<QFuture<QPair<arrow::Status, std::shared_ptr<arrow::Array>>>> futures;
+    futures.reserve(colCount);
+    for (int i = 0; i < colCount; ++i) {
+        ParquetTypedColumn *colPtr = &(*columns)[static_cast<std::size_t>(i)];
+        futures.push_back(QtConcurrent::run([colPtr]() -> QPair<arrow::Status, std::shared_ptr<arrow::Array>> {
+            std::shared_ptr<arrow::Array> arr;
+            arrow::Status st = arrow::Status::OK();
+            switch (colPtr->kind) {
+                case ParquetTypedColumn::Kind::Int64:
+                    st = buildParquetDataArray<arrow::Int64Builder>(colPtr->int64Vals, &arr);
+                    std::vector<std::int64_t>().swap(colPtr->int64Vals);
+                    break;
+                case ParquetTypedColumn::Kind::Float32:
+                    st = buildParquetDataArray<arrow::FloatBuilder>(colPtr->floatVals, &arr);
+                    std::vector<float>().swap(colPtr->floatVals);
+                    break;
+                case ParquetTypedColumn::Kind::Float64:
+                    st = buildParquetDataArray<arrow::DoubleBuilder>(colPtr->doubleVals, &arr);
+                    std::vector<double>().swap(colPtr->doubleVals);
+                    break;
+                case ParquetTypedColumn::Kind::Utf8:
+                    st = buildParquetDataArrayFromString<arrow::StringBuilder>(colPtr->stringVals, &arr);
+                    std::vector<std::string>().swap(colPtr->stringVals);
+                    break;
+            }
+            return {st, arr};
+        }));
+    }
+
+    std::vector<std::shared_ptr<arrow::Array>> arrowColumns;
+    arrowColumns.reserve(static_cast<std::size_t>(colCount));
+    for (int i = 0; i < colCount; ++i) {
+        const auto res = futures[i].result();
+        if (!res.first.ok()) {
+            einfo
+            rrr(eError);
+        }
+        arrowColumns.push_back(res.second);
+    }
+
+    std::shared_ptr<arrow::Schema> schema = arrow::schema(fields);
+    std::shared_ptr<arrow::Table> table = arrow::Table::Make(schema, arrowColumns);
+
+    auto outfileRes = arrow::io::FileOutputStream::Open(outputFilePath.toStdString());
+    if (!outfileRes.ok()) {
+        einfo
+        rrr(eFileError);
+    }
+    std::shared_ptr<arrow::io::FileOutputStream> outfile = *outfileRes;
+
+    arrow::Status writeSt = parquet::arrow::WriteTable(
+        *table,
+        arrow::default_memory_pool(),
+        outfile
+    );
+    e = ErrorUtils::isTrue(writeSt.ok()); ree;
+    qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "File written to:" << outputFilePath;
+
+    ERR_RETURN
+}
+
 namespace {
 
     std::map<std::string, int> buildSchemaMap(const std::shared_ptr<arrow::Schema> &schema) {
