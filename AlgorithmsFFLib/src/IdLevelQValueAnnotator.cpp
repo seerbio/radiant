@@ -9,6 +9,7 @@
 #include <QtConcurrent/QtConcurrent>
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace {
 
@@ -94,66 +95,150 @@ namespace {
         ) {
         ERR_INIT
 
-        QHash<QString, double> targetKeyVsBestScore;
-        QHash<QString, double> decoyKeyVsBestScore;
-        QHash<QString, CandidateScores*> scopedKeyVsBestCandidate;
-        targetKeyVsBestScore.reserve(candidateScores->size());
-        decoyKeyVsBestScore.reserve(candidateScores->size());
-        scopedKeyVsBestCandidate.reserve(candidateScores->size());
+        const int n = candidateScores->size();
+        QVector<QString> keys(n);
+        if (n < 4096) {
+            for (int i = 0; i < n; ++i) {
+                keys[i] = keyForLevel(candidateScores->at(i), idLevel);
+            }
+        } else {
+            const int chunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), n);
+            const int chunkSize = (n + chunks - 1) / chunks;
+            QVector<QFuture<void>> futs;
+            futs.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(n, start + chunkSize);
+                if (start >= end) break;
+                futs.push_back(QtConcurrent::run([candidateScores, &keys, idLevel, start, end]() {
+                    for (int i = start; i < end; ++i) {
+                        keys[i] = keyForLevel(candidateScores->at(i), idLevel);
+                    }
+                }));
+            }
+            for (auto &f : futs) f.waitForFinished();
+        }
 
-        for (CandidateScores *candidateScore : *candidateScores) {
-            const QString key = keyForLevel(candidateScore, idLevel);
+        struct BestEntry {
+            CandidateScores *bestCandidate = nullptr;
+            double bestScore = 0.0;
+            double qValue = 1.0;
+        };
+
+        QHash<QString, BestEntry> targetMap;
+        QHash<QString, BestEntry> decoyMap;
+        targetMap.reserve(n);
+        decoyMap.reserve(n / 2 + 1);
+
+        for (int i = 0; i < n; ++i) {
+            const QString &key = keys.at(i);
             if (key.isEmpty()) {
                 continue;
             }
-
+            CandidateScores *candidateScore = candidateScores->at(i);
             const bool decoy = isDecoy(candidateScore);
-            const QString scopedKey = (decoy ? QStringLiteral("decoy|") : QStringLiteral("target|")) + key;
             const double score = scoreForFdr(candidateScore, useClassifierScore);
-
-            CandidateScores *bestCandidate = scopedKeyVsBestCandidate.value(scopedKey, nullptr);
-            if (bestCandidate == nullptr || score > scoreForFdr(bestCandidate, useClassifierScore)) {
-                scopedKeyVsBestCandidate.insert(scopedKey, candidateScore);
-            }
-
-            QHash<QString, double> &keyVsBestScore = decoy ? decoyKeyVsBestScore : targetKeyVsBestScore;
-            if (!keyVsBestScore.contains(key) || score > keyVsBestScore.value(key)) {
-                keyVsBestScore.insert(key, score);
+            QHash<QString, BestEntry> &m = decoy ? decoyMap : targetMap;
+            auto it = m.find(key);
+            if (it == m.end()) {
+                m.insert(key, BestEntry{candidateScore, score, 1.0});
+            } else if (score > it->bestScore) {
+                it->bestCandidate = candidateScore;
+                it->bestScore = score;
             }
         }
 
-        for (CandidateScores *bestCandidate : scopedKeyVsBestCandidate) {
-            setBestFlag(bestCandidate, idLevel);
+        for (auto it = targetMap.constBegin(); it != targetMap.constEnd(); ++it) {
+            setBestFlag(it.value().bestCandidate, idLevel);
+        }
+        for (auto it = decoyMap.constBegin(); it != decoyMap.constEnd(); ++it) {
+            setBestFlag(it.value().bestCandidate, idLevel);
         }
 
-        if (targetKeyVsBestScore.isEmpty() || decoyKeyVsBestScore.isEmpty()) {
+        if (targetMap.isEmpty() || decoyMap.isEmpty()) {
             ERR_RETURN
         }
 
-        QVector<QPair<QString, double>> targetKeyVsBestScores;
-        targetKeyVsBestScores.reserve(targetKeyVsBestScore.size());
-        for (auto it = targetKeyVsBestScore.begin(); it != targetKeyVsBestScore.end(); ++it) {
-            targetKeyVsBestScores.push_back({it.key(), it.value()});
+        const int nTargets = targetMap.size();
+        const int nDecoys = decoyMap.size();
+        std::vector<BestEntry*> targetEntries;
+        targetEntries.reserve(static_cast<size_t>(nTargets));
+        std::vector<double> targetScores;
+        targetScores.reserve(static_cast<size_t>(nTargets));
+        for (auto it = targetMap.begin(); it != targetMap.end(); ++it) {
+            targetEntries.push_back(&it.value());
+            targetScores.push_back(it.value().bestScore);
         }
 
-        QHash<QString, QPair<double, double>> keyVsQValueVsDecoyRatio;
-        e = MathUtils::calculateQValue(
-            targetKeyVsBestScores,
-            decoyKeyVsBestScore,
-            &keyVsQValueVsDecoyRatio
-            ); ree;
+        std::vector<double> decoyScores;
+        decoyScores.reserve(static_cast<size_t>(nDecoys));
+        for (auto it = decoyMap.constBegin(); it != decoyMap.constEnd(); ++it) {
+            decoyScores.push_back(it.value().bestScore);
+        }
 
-        for (CandidateScores *candidateScore : *candidateScores) {
+        ParallelUtils::parallelSort(targetScores.begin(), targetScores.end(), std::less<double>());
+        ParallelUtils::parallelSort(decoyScores.begin(), decoyScores.end(), std::less<double>());
+
+        const double decoyMin = decoyScores.front();
+        if (nTargets < 4096) {
+            for (int i = 0; i < nTargets; ++i) {
+                double score = targetEntries[static_cast<size_t>(i)]->bestScore;
+                auto decoyIndexLowest = std::lower_bound(decoyScores.begin(), decoyScores.end(), score);
+                if (decoyIndexLowest > decoyScores.begin()) {
+                    if (*(decoyIndexLowest - 1) > decoyMin) {
+                        score = *(--decoyIndexLowest);
+                    }
+                }
+                auto targetIndexLowest = std::lower_bound(targetScores.begin(), targetScores.end(), score);
+                const long targetCount = std::distance(targetIndexLowest, targetScores.end());
+                const long decoyCount = std::distance(decoyIndexLowest, decoyScores.end());
+                targetEntries[static_cast<size_t>(i)]->qValue = std::min(
+                    1.0,
+                    static_cast<double>(std::max(0L, decoyCount)) / static_cast<double>(std::max(1L, targetCount)));
+            }
+        } else {
+            const int chunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), nTargets);
+            const int chunkSize = (nTargets + chunks - 1) / chunks;
+            QVector<QFuture<void>> futs;
+            futs.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(nTargets, start + chunkSize);
+                if (start >= end) break;
+                futs.push_back(QtConcurrent::run([&targetEntries, &targetScores, &decoyScores, decoyMin, start, end]() {
+                    for (int i = start; i < end; ++i) {
+                        double score = targetEntries[static_cast<size_t>(i)]->bestScore;
+                        auto decoyIndexLowest = std::lower_bound(decoyScores.begin(), decoyScores.end(), score);
+                        if (decoyIndexLowest > decoyScores.begin()) {
+                            if (*(decoyIndexLowest - 1) > decoyMin) {
+                                score = *(--decoyIndexLowest);
+                            }
+                        }
+                        auto targetIndexLowest = std::lower_bound(targetScores.begin(), targetScores.end(), score);
+                        const long targetCount = std::distance(targetIndexLowest, targetScores.end());
+                        const long decoyCount = std::distance(decoyIndexLowest, decoyScores.end());
+                        targetEntries[static_cast<size_t>(i)]->qValue = std::min(
+                            1.0,
+                            static_cast<double>(std::max(0L, decoyCount)) / static_cast<double>(std::max(1L, targetCount)));
+                    }
+                }));
+            }
+            for (auto &f : futs) f.waitForFinished();
+        }
+
+        for (int i = 0; i < n; ++i) {
+            CandidateScores *candidateScore = candidateScores->at(i);
             if (isDecoy(candidateScore)) {
                 continue;
             }
-
-            const QString key = keyForLevel(candidateScore, idLevel);
-            if (key.isEmpty() || !keyVsQValueVsDecoyRatio.contains(key)) {
+            const QString &key = keys.at(i);
+            if (key.isEmpty()) {
                 continue;
             }
-
-            setQValue(candidateScore, idLevel, keyVsQValueVsDecoyRatio.value(key).first);
+            auto it = targetMap.constFind(key);
+            if (it != targetMap.constEnd()) {
+                setQValue(candidateScore, idLevel, it.value().qValue);
+            }
         }
 
         ERR_RETURN
