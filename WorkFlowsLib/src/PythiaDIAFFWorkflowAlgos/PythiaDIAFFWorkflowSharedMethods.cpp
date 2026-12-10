@@ -296,8 +296,14 @@ Err PythiaDIAFFWorkflowSharedMethods::buildCandidateScoresPtrs(
 
     e = ErrorUtils::isNotEmpty(candidateScoresPairsVecBatch); ree;
 
-    for (QPair<CandidateScoresTarget, CandidateScoresDecoy> & pr : candidateScoresPairsVecBatch) {
-        candidateScoresPntrs->append({&pr.first, &pr.second});
+    const int n = candidateScoresPairsVecBatch.size();
+    const int base = candidateScoresPntrs->size();
+    candidateScoresPntrs->resize(base + 2 * n);
+    CandidateScores **dst = candidateScoresPntrs->data() + base;
+    auto *src = candidateScoresPairsVecBatch.data();
+    for (int i = 0; i < n; ++i) {
+        dst[2 * i] = &src[i].first;
+        dst[2 * i + 1] = &src[i].second;
     }
 
     ERR_RETURN
@@ -353,34 +359,21 @@ namespace {
 
         e = ErrorUtils::isFalse(featuresArrayTargetVsDecoy->isEmpty()); ree;
 
-// #define CHECK_MIN_MAX_MEANS
-        QVector<QVector<float>> vecs;
-        for (int i = 0; i < featuresArrayTargetVsDecoy->size(); i++) {
+        const int n = featuresArrayTargetVsDecoy->size();
+        const int baseCs = candidateScoresesPntrs->size();
+        const int baseFa = featuresArrayTargetVsDecoyPntrs->size();
+        candidateScoresesPntrs->resize(baseCs + 2 * n);
+        featuresArrayTargetVsDecoyPntrs->resize(baseFa + n);
 
-            const QPair<CandidateScoresTarget*, CandidateScoresDecoy*> &candidatePair = candidateScorePairs.at(i);
-            QPair<FeaturesArrayTargets, FeaturesArrayDecoys> &featuresArrayPair = (*featuresArrayTargetVsDecoy)[i];
-            featuresArrayTargetVsDecoyPntrs->push_back({&featuresArrayPair.first, &featuresArrayPair.second});
-
-#ifdef CHECK_MIN_MAX_MEANS
-            vecs.append({featuresArrayPair.first, featuresArrayPair.second});
-#endif
-            candidateScoresesPntrs->append({candidatePair.first, candidatePair.second});
+        const auto *csSrc = candidateScorePairs.constData();
+        auto *faSrc = featuresArrayTargetVsDecoy->data();
+        CandidateScores **csDst = candidateScoresesPntrs->data() + baseCs;
+        auto *faDst = featuresArrayTargetVsDecoyPntrs->data() + baseFa;
+        for (int i = 0; i < n; ++i) {
+            faDst[i] = {&faSrc[i].first, &faSrc[i].second};
+            csDst[2 * i] = csSrc[i].first;
+            csDst[2 * i + 1] = csSrc[i].second;
         }
-
-#ifdef CHECK_MIN_MAX_MEANS
-        qDebug() << "Min max mean check";
-        Eigen::MatrixX<float> mat = EigenUtils::convertQVectorsToEigenMatrix(vecs);
-        for (int i = 0; i < mat.cols(); i++) {
-            const Eigen::VectorX<float> c = mat.col(i);
-            qDebug()
-            << "Column" << i
-            << "min" << c.minCoeff()
-            << "max" << c.maxCoeff()
-            << "mean" << c.mean()
-            << "stdDev" << EigenUtils::calculateStDevOfVector(c)
-            ;
-        }
-#endif
 
         ERR_RETURN
     }
@@ -395,9 +388,11 @@ namespace {
         e = ErrorUtils::isNotEmpty(discriminantScores); ree;
         e = ErrorUtils::isEqual(discriminantScores.size(), candidateScoresesPntrs->size()); ree;
 
-        for (int i = 0; i < discriminantScores.size(); i++) {
-            CandidateScores* cs = (*candidateScoresesPntrs)[i];
-            cs->discriminantScore = discriminantScores.at(i);
+        const float *scoresSrc = discriminantScores.constData();
+        CandidateScores **dst = candidateScoresesPntrs->data();
+        const int n = discriminantScores.size();
+        for (int i = 0; i < n; i++) {
+            dst[i]->discriminantScore = scoresSrc[i];
         }
 
         ERR_RETURN
@@ -559,10 +554,12 @@ Err PythiaDIAFFWorkflowSharedMethods::buildTargetDecoyCandidateScorePairsPntrs(
 
     e = ErrorUtils::isNotEmpty(targetDecoyCandidateScorePairs); ree;
 
-    targetDecoyCandidateScorePairsPntrs->clear();
-
-    for (QPair<CandidateScoresTarget, CandidateScoresDecoy> &pr : targetDecoyCandidateScorePairs) {
-        targetDecoyCandidateScorePairsPntrs->push_back({&pr.first, &pr.second});
+    const int n = targetDecoyCandidateScorePairs.size();
+    targetDecoyCandidateScorePairsPntrs->resize(n);
+    auto *src = targetDecoyCandidateScorePairs.data();
+    auto *dst = targetDecoyCandidateScorePairsPntrs->data();
+    for (int i = 0; i < n; ++i) {
+        dst[i] = {&src[i].first, &src[i].second};
     }
 
     ERR_RETURN
