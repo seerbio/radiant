@@ -43,6 +43,7 @@ bool CommandLineParser::validateArguments(const QStringList &args) {
                 S_GLOBAL_SETTINGS.DOT_FRAGLIB_FF.mid(1, 9),
                 S_GLOBAL_SETTINGS.DOT_CSV.mid(1,3),
                 S_GLOBAL_SETTINGS.DOT_TSV.mid(1,3),
+                S_GLOBAL_SETTINGS.DOT_PARQUET.mid(1),
                 S_GLOBAL_SETTINGS.DOT_SPECLIB.mid(1,7)
             }
             );

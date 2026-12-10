@@ -25,6 +25,7 @@ namespace FragLibReaderNamespace {
 
     const QString FRAG_LIB_FF_SUFFIX = QStringLiteral("fragLibFF");
     const QString FRAG_LIB_TSV_FF_SUFFIX = QStringLiteral("tsv");
+    const QString FRAG_LIB_PARQUET_SUFFIX = QStringLiteral("parquet");
     const QString SPEC_LIB_CSV_FF_SUFFIX = QStringLiteral("speclib");
 
     const QString PEP_SEQ_CHRG_KEY = QStringLiteral("peptideSequenceChargeKey");
