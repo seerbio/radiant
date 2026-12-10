@@ -14,7 +14,10 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cstring>
 #include <iostream>
+#include <vector>
 #include <QDebug>
 #include <QFileInfo>
 #ifdef __linux__
@@ -157,80 +160,67 @@ namespace {
         return fileChunks;
     }
 
-    bool decompress(const QByteArray &input, QByteArray *output) {
+    struct ReusableInflater {
+        z_stream strm{};
+        bool initialized = false;
 
-        Q_ASSERT(output);
-
-        const size_t gzipWindowsBits = 15;
-        const uInt gzipChunkSize = 32 * 1024;
-
-        output->clear();
-
-        if (input.isEmpty()) {
-            return false;
+        ReusableInflater() {
+            strm.zalloc = Z_NULL;
+            strm.zfree = Z_NULL;
+            strm.opaque = Z_NULL;
+            strm.avail_in = 0;
+            strm.next_in = Z_NULL;
+            initialized = (Z_OK == inflateInit2(&strm, 15));
         }
 
-        z_stream strm;
-        strm.zalloc = Z_NULL;
-        strm.zfree = Z_NULL;
-        strm.opaque = Z_NULL;
-        strm.avail_in = 0;
-        strm.next_in = Z_NULL;
-
-        if (Z_OK != inflateInit2(&strm, gzipWindowsBits)) {
-            return false;
+        ~ReusableInflater() {
+            if (initialized) {
+                inflateEnd(&strm);
+            }
         }
 
-        const char *inputData = input.data();
-        uInt inputDataLeft = input.length();
-
-        int ret = Z_OK;
-
-        do {
-
-            const uInt chunkSize = std::min(gzipChunkSize, inputDataLeft);
-
-            if (chunkSize <= 0) {
-                break;
+        bool decompress(const QByteArray &input, QByteArray *output) {
+            Q_ASSERT(output);
+            output->resize(0);
+            if (!initialized || input.isEmpty()) {
+                return false;
+            }
+            if (Z_OK != inflateReset(&strm)) {
+                return false;
             }
 
-            strm.next_in = reinterpret_cast<z_const Bytef *>(const_cast<char *>(inputData));
-            strm.avail_in = chunkSize;
+            strm.next_in = reinterpret_cast<z_const Bytef *>(const_cast<char *>(input.constData()));
+            strm.avail_in = static_cast<uInt>(input.size());
 
-            inputData += chunkSize;
-            inputDataLeft -= chunkSize;
+            int cap = std::max(output->capacity(), std::max(4096, input.size() * 3));
+            output->resize(cap);
+            int totalOut = 0;
+            int ret = Z_OK;
 
             do {
-
-                char out[gzipChunkSize];
-
-                strm.next_out = reinterpret_cast<Bytef *>(out);
-                strm.avail_out = gzipChunkSize;
+                if (totalOut == output->size()) {
+                    output->resize(output->size() * 2);
+                }
+                const uInt space = static_cast<uInt>(output->size() - totalOut);
+                strm.next_out = reinterpret_cast<Bytef *>(output->data() + totalOut);
+                strm.avail_out = space;
 
                 ret = inflate(&strm, Z_NO_FLUSH);
-
                 switch (ret) {
                     case Z_NEED_DICT:
-                        ret = Z_DATA_ERROR;
                     case Z_DATA_ERROR:
                     case Z_MEM_ERROR:
                     case Z_STREAM_ERROR:
-                        inflateEnd(&strm);
+                        output->resize(0);
                         return false;
                 }
+                totalOut += static_cast<int>(space - strm.avail_out);
+            } while (ret != Z_STREAM_END && (strm.avail_out == 0 || strm.avail_in > 0));
 
-                const int have = (gzipChunkSize - strm.avail_out);
-
-                if (have > 0) {
-                    output->append(out, have);
-                }
-            } while (strm.avail_out == 0);
-        } while (ret != Z_STREAM_END);
-
-        inflateEnd(&strm);
-
-        return ret == Z_STREAM_END;
-    }
+            output->resize(totalOut);
+            return ret == Z_STREAM_END;
+        }
+    };
 
     bool stringMatch(const QStringRef &s1, const QString &s2) {
         return (0 == QStringRef::compare(s1, s2, Qt::CaseInsensitive) );
@@ -347,8 +337,45 @@ namespace {
         bool mzIsFloat = false;
         bool intensityIsFloat = false;
 
-        QString str;
-        str.reserve(65536);
+        ReusableInflater inflater;
+        QByteArray binaryDataOut;
+        binaryDataOut.reserve(65536);
+
+        auto decodeBinaryPayload = [&](const QByteArray &binaryData) {
+            const QByteArray *payload = &binaryData;
+            if (compression == COMPRESSION::ZLIB) {
+                inflater.decompress(binaryData, &binaryDataOut);
+                payload = &binaryDataOut;
+            } else if (compression != COMPRESSION::NO_COMPRESS) {
+                binaryDataOut.resize(0);
+                payload = &binaryDataOut;
+            }
+
+            if (type == TYPES::FLOAT64) {
+                const int count = payload->size() / static_cast<int>(sizeof(double));
+                QVector<double> &dst = (spectrumType == SPECTRUM_TYPE::MZ_ARR) ? mzValues : intensityValues;
+                if (spectrumType == SPECTRUM_TYPE::MZ_ARR || spectrumType == SPECTRUM_TYPE::INTENSITY_ARR) {
+                    dst.resize(count);
+                    if (count > 0) {
+                        std::memcpy(dst.data(), payload->constData(), static_cast<size_t>(count) * sizeof(double));
+                    }
+                    if (spectrumType == SPECTRUM_TYPE::MZ_ARR) mzIsFloat = false;
+                    else intensityIsFloat = false;
+                }
+            } else if (type == TYPES::FLOAT32) {
+                const int count = payload->size() / static_cast<int>(sizeof(float));
+                QVector<float> &dst = (spectrumType == SPECTRUM_TYPE::MZ_ARR) ? mzValuesFloat : intensityValuesFloat;
+                if (spectrumType == SPECTRUM_TYPE::MZ_ARR || spectrumType == SPECTRUM_TYPE::INTENSITY_ARR) {
+                    dst.resize(count);
+                    if (count > 0) {
+                        std::memcpy(dst.data(), payload->constData(), static_cast<size_t>(count) * sizeof(float));
+                    }
+                    if (spectrumType == SPECTRUM_TYPE::MZ_ARR) mzIsFloat = true;
+                    else intensityIsFloat = true;
+                }
+            }
+        };
+
 #ifdef __linux__
         const size_t pageSize = static_cast<size_t>(std::max<long>(4096L, sysconf(_SC_PAGESIZE)));
         const size_t safeStart = ((chunk.start + pageSize - 1) / pageSize) * pageSize;
@@ -366,163 +393,172 @@ namespace {
             }
         };
 #endif
-        for (size_t i = chunk.start; i < chunk.end; ++i) {
 
-            str += chunk.data[i];
+        size_t lineStart = chunk.start;
+        while (lineStart < chunk.end) {
+            const void *nlPtr = std::memchr(chunk.data + lineStart, '\n', chunk.end - lineStart);
+            if (nlPtr == nullptr) {
+                break;
+            }
+            const size_t nlPos = static_cast<size_t>(static_cast<const char *>(nlPtr) - chunk.data);
+            size_t s = lineStart;
+            size_t ePos = nlPos;
+            lineStart = nlPos + 1;
 
-            if (chunk.data[i] == '\n') {
 #ifdef __linux__
-                if (i >= evictedUpTo + kEvictStride) {
-                    evictInteriorUpTo(i);
-                }
+            if (nlPos >= evictedUpTo + kEvictStride) {
+                evictInteriorUpTo(nlPos);
+            }
 #endif
 
-                str = str.trimmed();
-                if (str.isEmpty() || str.front() != '<') {
-                    str.clear();
+            while (s < ePos && static_cast<unsigned char>(chunk.data[s]) <= 0x20u) {
+                ++s;
+            }
+            while (ePos > s && static_cast<unsigned char>(chunk.data[ePos - 1]) <= 0x20u) {
+                --ePos;
+            }
+            if (s >= ePos || chunk.data[s] != '<') {
+                continue;
+            }
+
+            const char *linePtr = chunk.data + s;
+            const size_t lineLen = ePos - s;
+
+            // Zero-copy fast path for <binary>...</binary> (~96% of mzML bytes)
+            if (lineLen >= 17
+                && std::memcmp(linePtr, "<binary>", 8) == 0
+                && std::memcmp(linePtr + lineLen - 9, "</binary>", 9) == 0) {
+                const QByteArray rawB64 = QByteArray::fromRawData(
+                    linePtr + 8,
+                    static_cast<int>(lineLen - 17));
+                const QByteArray binaryData = QByteArray::fromBase64(rawB64);
+                decodeBinaryPayload(binaryData);
+                continue;
+            }
+
+            QString str = QString::fromLatin1(linePtr, static_cast<int>(lineLen));
+
+            if (str.contains(spectrumElementName)) {
+                e = processSpectrumKey(str, &msScanInfoLocal.scanNumber); rree;
+            }
+            else if (str.contains(MS_LEVEL)) {
+                QMap<QString, QString> attributes = parseAttributes(str);
+                e = ErrorUtils::toInt(
+                    attributes.value("value"),
+                    &msScanInfoLocal.msLevel
+                ); rree;
+            }
+            else if (str.contains(SCAN_START_TIME)) {
+                QMap<QString, QString> attributes = parseAttributes(str);
+
+                e = ErrorUtils::toFloat(
+                    attributes.value("value"),
+                    &msScanInfoLocal.scanTime
+                ); rree
+
+                msScanInfoLocal.scanTime = scanTimeToSeconds(
+                    msScanInfoLocal.scanTime,
+                    attributes.value("unitName")
+                );
+            }
+            else if (str.contains(PRECURSOR_TARGET_MZ)) {
+                QMap<QString, QString> attributes = parseAttributes(str);
+                e = ErrorUtils::toFloat(
+                    attributes.value("value"),
+                    &msScanInfoLocal.precursorTargetMz
+                ); rree;
+            }
+            else if (str.contains(PRECURSOR_LOWER_WINDOW_OFFSET)) {
+                QMap<QString, QString> attributes = parseAttributes(str);
+                e = ErrorUtils::toFloat(
+                    attributes.value("value"),
+                    &msScanInfoLocal.isoWindowLower
+                ); rree;
+            }
+            else if (str.contains(PRECURSOR_UPPER_WINDOW_OFFSET)) {
+                QMap<QString, QString> attributes = parseAttributes(str);
+                e = ErrorUtils::toFloat(
+                    attributes.value("value"),
+                    &msScanInfoLocal.isoWindowUpper
+                ); rree;
+            }
+            else if (str.contains(COLLISION_ENERGY)) {
+                QMap<QString, QString> attributes = parseAttributes(str);
+                e = ErrorUtils::toFloat(
+                    attributes.value("value"),
+                    &msScanInfoLocal.collisionEnergy
+                ); rree;
+            }
+            else if (str.contains(BIT64_FLOAT)) {
+                type = TYPES::FLOAT64;
+            }
+            else if (str.contains(BIT32_FLOAT)) {
+                type = TYPES::FLOAT32;
+            }
+            else if (str.contains(ZLIB_COMPRESSION)) {
+                compression = COMPRESSION::ZLIB;
+            }
+            else if (str.contains(NO_COMPRESSION)) {
+                compression = COMPRESSION::NO_COMPRESS;
+            }
+            else if (str.contains(MZ_ARRAY)) {
+                spectrumType = SPECTRUM_TYPE::MZ_ARR;
+            }
+            else if (str.contains(INTENSITY_ARRAY)) {
+                spectrumType = SPECTRUM_TYPE::INTENSITY_ARR;
+            }
+            else if (str.contains(binaryElementName)) {
+                str = str.replace(binaryElementName, "");
+                str = str.replace(binaryElementEndName, "");
+                const std::string elementText = str.toStdString();
+                const QByteArray binaryData = QByteArray::fromBase64(QByteArray::fromStdString(elementText));
+                decodeBinaryPayload(binaryData);
+            }
+            else if (str.contains(spectrumElementEndName)) {
+
+                const int mzCount = mzIsFloat ? mzValuesFloat.size() : mzValues.size();
+                const int intCount = intensityIsFloat ? intensityValuesFloat.size() : intensityValues.size();
+                if (mzCount != intCount || msScanInfoLocal.scanNumber < 0) {
+                    msScanInfoLocal = MsScanInfo();
+                    scanPointsLocal = ScanPoints();
                     continue;
                 }
 
-                if (str.contains(spectrumElementName)) {
-                    e = processSpectrumKey(str, &msScanInfoLocal.scanNumber); rree;
-                }
-                else if (str.contains(MS_LEVEL)) {
-                    QMap<QString, QString> attributes = parseAttributes(str);
-                    e = ErrorUtils::toInt(
-                        attributes.value("value"),
-                        &msScanInfoLocal.msLevel
-                    ); rree;
-                }
-                else if (str.contains(SCAN_START_TIME)) {
-                    QMap<QString, QString> attributes = parseAttributes(str);
+                e = ErrorUtils::isEqual(mzCount, intCount); rree;
 
-                    e = ErrorUtils::toFloat(
-                        attributes.value("value"),
-                        &msScanInfoLocal.scanTime
-                    ); rree
-
-                    msScanInfoLocal.scanTime = scanTimeToSeconds(
-                        msScanInfoLocal.scanTime,
-                        attributes.value("unitName")
-                    );
-                }
-                else if (str.contains(PRECURSOR_TARGET_MZ)) {
-                    QMap<QString, QString> attributes = parseAttributes(str);
-                    e = ErrorUtils::toFloat(
-                        attributes.value("value"),
-                        &msScanInfoLocal.precursorTargetMz
-                    ); rree;
-                }
-                else if (str.contains(PRECURSOR_LOWER_WINDOW_OFFSET)) {
-                    QMap<QString, QString> attributes = parseAttributes(str);
-                    e = ErrorUtils::toFloat(
-                        attributes.value("value"),
-                        &msScanInfoLocal.isoWindowLower
-                    ); rree;
-                }
-                else if (str.contains(PRECURSOR_UPPER_WINDOW_OFFSET)) {
-                    QMap<QString, QString> attributes = parseAttributes(str);
-                    e = ErrorUtils::toFloat(
-                        attributes.value("value"),
-                        &msScanInfoLocal.isoWindowUpper
-                    ); rree;
-                }
-                else if (str.contains(COLLISION_ENERGY)) {
-                    QMap<QString, QString> attributes = parseAttributes(str);
-                    e = ErrorUtils::toFloat(
-                        attributes.value("value"),
-                        &msScanInfoLocal.collisionEnergy
-                    ); rree;
-                }
-                else if (str.contains(BIT64_FLOAT)) {
-                    type = TYPES::FLOAT64;
-                }
-                else if (str.contains(BIT32_FLOAT)) {
-                    type = TYPES::FLOAT32;
-                }
-                else if (str.contains(ZLIB_COMPRESSION)) {
-                    compression = COMPRESSION::ZLIB;
-                }
-                else if (str.contains(NO_COMPRESSION)) {
-                    compression = COMPRESSION::NO_COMPRESS;
-                }
-                else if (str.contains(MZ_ARRAY)) {
-                    spectrumType = SPECTRUM_TYPE::MZ_ARR;
-                }
-                else if (str.contains(INTENSITY_ARRAY)) {
-                    spectrumType = SPECTRUM_TYPE::INTENSITY_ARR;
-                }
-                else if (str.contains(binaryElementName)) {
-
-                    str = str.replace(binaryElementName, "");
-                    str = str.replace(binaryElementEndName, "");
-                    const std::string elementText = str.toStdString();
-
-                    QByteArray binaryData = QByteArray::fromBase64(QByteArray::fromStdString(elementText));
-
-                    QByteArray binaryDataOut;
-                    if (compression == COMPRESSION::ZLIB) {
-                        decompress(binaryData, &binaryDataOut);
+                scanPointsLocal.resize(mzCount);
+                ScanPoint *dstPts = scanPointsLocal.data();
+                if (mzIsFloat && intensityIsFloat) {
+                    const float *mzSrc = mzValuesFloat.constData();
+                    const float *intSrc = intensityValuesFloat.constData();
+                    for (int idx = 0; idx < mzCount; ++idx) {
+                        dstPts[idx] = ScanPoint(mzSrc[idx], intSrc[idx]);
                     }
-                    else if (compression == COMPRESSION::NO_COMPRESS){
-                        binaryDataOut = binaryData;
+                } else if (!mzIsFloat && intensityIsFloat) {
+                    const double *mzSrc = mzValues.constData();
+                    const float *intSrc = intensityValuesFloat.constData();
+                    for (int idx = 0; idx < mzCount; ++idx) {
+                        dstPts[idx] = ScanPoint(static_cast<float>(mzSrc[idx]), intSrc[idx]);
                     }
-
-                    if (type == TYPES::FLOAT64) {
-                        QVector<double> decodedBLOB = SqlUtils::decodeBLOB<double>(binaryDataOut);
-                        if (spectrumType == SPECTRUM_TYPE::MZ_ARR) {
-                            mzValues = std::move(decodedBLOB);
-                            mzIsFloat = false;
-                        } else if (spectrumType == SPECTRUM_TYPE::INTENSITY_ARR) {
-                            intensityValues = std::move(decodedBLOB);
-                            intensityIsFloat = false;
-                        }
+                } else if (mzIsFloat && !intensityIsFloat) {
+                    const float *mzSrc = mzValuesFloat.constData();
+                    const double *intSrc = intensityValues.constData();
+                    for (int idx = 0; idx < mzCount; ++idx) {
+                        dstPts[idx] = ScanPoint(mzSrc[idx], static_cast<float>(intSrc[idx]));
                     }
-                    else if (type == TYPES::FLOAT32) {
-                        QVector<float> decodedBLOBFloat = SqlUtils::decodeBLOB<float>(binaryDataOut);
-                        if (spectrumType == SPECTRUM_TYPE::MZ_ARR) {
-                            mzValuesFloat = std::move(decodedBLOBFloat);
-                            mzIsFloat = true;
-                        } else if (spectrumType == SPECTRUM_TYPE::INTENSITY_ARR) {
-                            intensityValuesFloat = std::move(decodedBLOBFloat);
-                            intensityIsFloat = true;
-                        }
+                } else {
+                    const double *mzSrc = mzValues.constData();
+                    const double *intSrc = intensityValues.constData();
+                    for (int idx = 0; idx < mzCount; ++idx) {
+                        dstPts[idx] = ScanPoint(static_cast<float>(mzSrc[idx]), static_cast<float>(intSrc[idx]));
                     }
                 }
-                else if (str.contains(spectrumElementEndName)) {
 
-                    const int mzCount = mzIsFloat ? mzValuesFloat.size() : mzValues.size();
-                    const int intCount = intensityIsFloat ? intensityValuesFloat.size() : intensityValues.size();
-                    if (mzCount != intCount || msScanInfoLocal.scanNumber < 0) {
-                        msScanInfoLocal = MsScanInfo();
-                        scanPointsLocal = ScanPoints();
-                        str.clear();
-                        continue;
-                    }
+                filterZeroIntensityQPoints(&scanPointsLocal);
+                msScanInfosVsScanPoints.push_back({msScanInfoLocal, std::move(scanPointsLocal)});
 
-                    e = ErrorUtils::isEqual(mzCount, intCount); rree;
-
-                    scanPointsLocal.resize(mzCount);
-                    if (mzIsFloat && intensityIsFloat) {
-                        for (int idx = 0; idx < mzCount; ++idx) {
-                            scanPointsLocal[idx] = ScanPoint(mzValuesFloat.at(idx), intensityValuesFloat.at(idx));
-                        }
-                    } else {
-                        for (int idx = 0; idx < mzCount; ++idx) {
-                            const float mzVal = mzIsFloat ? mzValuesFloat.at(idx) : static_cast<float>(mzValues.at(idx));
-                            const float intVal = intensityIsFloat ? intensityValuesFloat.at(idx) : static_cast<float>(intensityValues.at(idx));
-                            scanPointsLocal[idx] = ScanPoint(mzVal, intVal);
-                        }
-                    }
-
-                    filterZeroIntensityQPoints(&scanPointsLocal);
-                    msScanInfosVsScanPoints.push_back({msScanInfoLocal, std::move(scanPointsLocal)});
-
-                    msScanInfoLocal = MsScanInfo();
-                    scanPointsLocal = ScanPoints();
-                }
-
-                str.clear();
+                msScanInfoLocal = MsScanInfo();
+                scanPointsLocal = ScanPoints();
             }
         }
 
@@ -559,31 +595,50 @@ Err MsReaderMzMLMapped::PrivateData::openFile(const QString &filename) {
 
 #define RUN_PARALLEL
 #ifdef RUN_PARALLEL
-    const int waveSize = std::max(1, ParallelUtils::globalThreadPoolThreadCount());
-    for (int waveStart = 0; waveStart < chunks.size(); waveStart += waveSize) {
-        const int waveEnd = std::min(chunks.size(), waveStart + waveSize);
-        QVector<FileChunk> waveChunks;
-        waveChunks.reserve(waveEnd - waveStart);
-        for (int idx = waveStart; idx < waveEnd; ++idx) {
-            waveChunks.push_back(chunks.at(idx));
-        }
+    const int numChunks = chunks.size();
+    std::vector<Err> chunkErrs(static_cast<size_t>(numChunks), eNoError);
+    std::vector<QVector<QPair<MsScanInfo, ScanPoints>>> chunkResults(static_cast<size_t>(numChunks));
+    std::atomic<int> nextChunk{0};
 
-        QFuture<QPair<Err, QVector<QPair<MsScanInfo, ScanPoints>>>> future = QtConcurrent::mapped(waveChunks, processChunk);
-        future.waitForFinished();
-
-        for (int idx = 0; idx < waveChunks.size(); ++idx) {
-            QPair<Err, QVector<QPair<MsScanInfo, ScanPoints>>> result = future.resultAt(idx);
-            e = result.first; ree;
-            for (QPair<MsScanInfo, ScanPoints> &pr : result.second) {
-                const MsScanInfo &msScanInfo = pr.first;
-                if (m_msScanInfo->contains(msScanInfo.scanNumber) || msScanInfo.scanNumber < 0) {
-                    continue;
+    const int maxWorkers = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), std::max(1, numChunks));
+    QVector<QFuture<void>> workers;
+    workers.reserve(maxWorkers);
+    for (int w = 0; w < maxWorkers; ++w) {
+        workers.push_back(QtConcurrent::run([&]() {
+            while (true) {
+                const int idx = nextChunk.fetch_add(1, std::memory_order_relaxed);
+                if (idx >= numChunks) {
+                    break;
                 }
+                auto res = processChunk(chunks.at(idx));
+                chunkErrs[static_cast<size_t>(idx)] = res.first;
+                chunkResults[static_cast<size_t>(idx)] = std::move(res.second);
+            }
+        }));
+    }
+    for (auto &wf : workers) {
+        wf.waitForFinished();
+    }
 
+    ScanNumber maxInsertedScan = m_msScanInfo->isEmpty() ? -1 : m_msScanInfo->lastKey();
+    for (int idx = 0; idx < numChunks; ++idx) {
+        e = chunkErrs[static_cast<size_t>(idx)]; ree;
+        auto &vec = chunkResults[static_cast<size_t>(idx)];
+        for (QPair<MsScanInfo, ScanPoints> &pr : vec) {
+            const MsScanInfo &msScanInfo = pr.first;
+            if (msScanInfo.scanNumber < 0) {
+                continue;
+            }
+            if (msScanInfo.scanNumber > maxInsertedScan) {
+                m_msScanInfo->insert(m_msScanInfo->end(), msScanInfo.scanNumber, msScanInfo);
+                m_scanPoints->insert(m_scanPoints->end(), msScanInfo.scanNumber, std::move(pr.second));
+                maxInsertedScan = msScanInfo.scanNumber;
+            } else if (!m_msScanInfo->contains(msScanInfo.scanNumber)) {
                 m_msScanInfo->insert(msScanInfo.scanNumber, msScanInfo);
                 m_scanPoints->insert(msScanInfo.scanNumber, std::move(pr.second));
             }
         }
+        QVector<QPair<MsScanInfo, ScanPoints>>().swap(vec);
     }
     qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "Scan Count" << m_msScanInfo->size();
 #else
