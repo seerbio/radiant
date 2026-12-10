@@ -235,18 +235,26 @@ namespace {
 
         e = ErrorUtils::isNotEmpty(candidateScoreses); ree;
 
+        const auto featureValue = [](const CandidateScores *cs, Features feature) {
+            return cs->featuresArray.isEmpty() ? 0.0f : cs->featuresArray[feature];
+        };
+
         for (CandidateScores *csOG : candidateScoreses) {
+
+            if (csOG->featuresArray.isEmpty()) {
+                continue;
+            }
 
             for (const CandidateScores *csAlt : candidateScoreses) {
 
-                if (csOG == csAlt || csOG->featuresArray.isEmpty() || csAlt->featuresArray.isEmpty()) {
+                if (csOG == csAlt) {
                     continue;
                 }
 
                 if (csOG->targetKey == csAlt->targetKey) {
                     csOG->featuresArray[AltTargetKeyIdDiscScoreChargeOG_alt]
                                         = ((csOG->featuresArray[CosineSimSum100] * csOG->featuresArray[CosineSimSpectrumOverTimeCubed] * csOG->featuresArray[CosineSim100MS1])
-                                            - (csAlt->featuresArray[CosineSimSum100]  * csAlt->featuresArray[CosineSimSpectrumOverTimeCubed]  * csAlt->featuresArray[CosineSim100MS1]))
+                                            - (featureValue(csAlt, CosineSimSum100)  * featureValue(csAlt, CosineSimSpectrumOverTimeCubed)  * featureValue(csAlt, CosineSim100MS1)))
                                         / csOG->featuresArray[CosineSimSum100];
                     csOG->featuresArray[DiscriminantScore] = csOG->discriminantScore;
                     continue;
@@ -257,14 +265,14 @@ namespace {
                     if (!csAlt->isDecoy) {
                         csOG->featuresArray[AltTargetKeyIdDiscScoreChargeOG_alt]
                                             = ((csOG->featuresArray[CosineSimSum100] * csOG->featuresArray[CosineSimSpectrumOverTimeCubed] * csOG->featuresArray[CosineSim100MS1])
-                                                - (csAlt->featuresArray[CosineSimSum100]  * csAlt->featuresArray[CosineSimSpectrumOverTimeCubed]  * csAlt->featuresArray[CosineSim100MS1]))
+                                                - (featureValue(csAlt, CosineSimSum100)  * featureValue(csAlt, CosineSimSpectrumOverTimeCubed)  * featureValue(csAlt, CosineSim100MS1)))
                                             / csOG->featuresArray[CosineSimSum100];
                         csOG->featuresArray[AltTargetKeyIdTimeDeltaCharge1_1] = std::abs((csOG->scanTime - csAlt->scanTime) / csOG->scanTime);
                         break;
                     }
                     csOG->featuresArray[AltTargetKeyIdDiscScoreChargeOG_alt]
                                         = ((csOG->featuresArray[CosineSimSum100] * csOG->featuresArray[CosineSimSpectrumOverTimeCubed] * csOG->featuresArray[CosineSim100MS1])
-                                            - (csAlt->featuresArray[CosineSimSum100]  * csAlt->featuresArray[CosineSimSpectrumOverTimeCubed]  * csAlt->featuresArray[CosineSim100MS1]))
+                                            - (featureValue(csAlt, CosineSimSum100)  * featureValue(csAlt, CosineSimSpectrumOverTimeCubed)  * featureValue(csAlt, CosineSim100MS1)))
                                         / csOG->featuresArray[CosineSimSum100];
                     break;
 
@@ -272,14 +280,14 @@ namespace {
                     if (!csAlt->isDecoy) {
                         csOG->featuresArray[AltTargetKeyIdDiscScoreChargeOG_alt]
                                             = ((csOG->featuresArray[CosineSimSum100] * csOG->featuresArray[CosineSimSpectrumOverTimeCubed] * csOG->featuresArray[CosineSim100MS1])
-                                                - (csAlt->featuresArray[CosineSimSum100]  * csAlt->featuresArray[CosineSimSpectrumOverTimeCubed]  * csAlt->featuresArray[CosineSim100MS1]))
+                                                - (featureValue(csAlt, CosineSimSum100)  * featureValue(csAlt, CosineSimSpectrumOverTimeCubed)  * featureValue(csAlt, CosineSim100MS1)))
                                             / csOG->featuresArray[CosineSimSum100];
                         csOG->featuresArray[AltTargetKeyIdTimeDeltaCharge2_1] = std::abs((csOG->scanTime - csAlt->scanTime) / csOG->scanTime);
                         break;
                     }
                     csOG->featuresArray[AltTargetKeyIdDiscScoreChargeOG_alt]
                                         = ((csOG->featuresArray[CosineSimSum100] * csOG->featuresArray[CosineSimSpectrumOverTimeCubed] * csOG->featuresArray[CosineSim100MS1])
-                                            - (csAlt->featuresArray[CosineSimSum100]  * csAlt->featuresArray[CosineSimSpectrumOverTimeCubed]  * csAlt->featuresArray[CosineSim100MS1]))
+                                            - (featureValue(csAlt, CosineSimSum100)  * featureValue(csAlt, CosineSimSpectrumOverTimeCubed)  * featureValue(csAlt, CosineSim100MS1)))
                                         / csOG->featuresArray[CosineSimSum100];
                     break;
 
@@ -287,14 +295,14 @@ namespace {
                     if (!csAlt->isDecoy) {
                         csOG->featuresArray[AltTargetKeyIdDiscScoreChargeOG_alt]
                                             = ((csOG->featuresArray[CosineSimSum100] * csOG->featuresArray[CosineSimSpectrumOverTimeCubed] * csOG->featuresArray[CosineSim100MS1])
-                                                - (csAlt->featuresArray[CosineSimSum100]  * csAlt->featuresArray[CosineSimSpectrumOverTimeCubed]  * csAlt->featuresArray[CosineSim100MS1]))
+                                                - (featureValue(csAlt, CosineSimSum100)  * featureValue(csAlt, CosineSimSpectrumOverTimeCubed)  * featureValue(csAlt, CosineSim100MS1)))
                                             / csOG->featuresArray[CosineSimSum100];
                         csOG->featuresArray[AltTargetKeyIdTimeDeltaCharge3_1] = std::abs((csOG->scanTime - csAlt->scanTime) / csOG->scanTime);
                         break;
                     }
                     csOG->featuresArray[AltTargetKeyIdDiscScoreChargeOG_alt]
                                         = ((csOG->featuresArray[CosineSimSum100] * csOG->featuresArray[CosineSimSpectrumOverTimeCubed] * csOG->featuresArray[CosineSim100MS1])
-                                            - (csAlt->featuresArray[CosineSimSum100]  * csAlt->featuresArray[CosineSimSpectrumOverTimeCubed]  * csAlt->featuresArray[CosineSim100MS1]))
+                                            - (featureValue(csAlt, CosineSimSum100)  * featureValue(csAlt, CosineSimSpectrumOverTimeCubed)  * featureValue(csAlt, CosineSim100MS1)))
                                         / csOG->featuresArray[CosineSimSum100];
                     break;
 
@@ -302,14 +310,14 @@ namespace {
                     if (!csAlt->isDecoy) {
                         csOG->featuresArray[AltTargetKeyIdDiscScoreChargeOG_alt]
                                             = ((csOG->featuresArray[CosineSimSum100] * csOG->featuresArray[CosineSimSpectrumOverTimeCubed] * csOG->featuresArray[CosineSim100MS1])
-                                                - (csAlt->featuresArray[CosineSimSum100]  * csAlt->featuresArray[CosineSimSpectrumOverTimeCubed]  * csAlt->featuresArray[CosineSim100MS1]))
+                                                - (featureValue(csAlt, CosineSimSum100)  * featureValue(csAlt, CosineSimSpectrumOverTimeCubed)  * featureValue(csAlt, CosineSim100MS1)))
                                             / csOG->featuresArray[CosineSimSum100];
                         csOG->featuresArray[AltTargetKeyIdTimeDeltaCharge4_1] = std::abs((csOG->scanTime - csAlt->scanTime) / csOG->scanTime);
                         break;
                     }
                     csOG->featuresArray[AltTargetKeyIdDiscScoreChargeOG_alt]
                                         = ((csOG->featuresArray[CosineSimSum100] * csOG->featuresArray[CosineSimSpectrumOverTimeCubed] * csOG->featuresArray[CosineSim100MS1])
-                                            - (csAlt->featuresArray[CosineSimSum100]  * csAlt->featuresArray[CosineSimSpectrumOverTimeCubed]  * csAlt->featuresArray[CosineSim100MS1]))
+                                            - (featureValue(csAlt, CosineSimSum100)  * featureValue(csAlt, CosineSimSpectrumOverTimeCubed)  * featureValue(csAlt, CosineSim100MS1)))
                                         / csOG->featuresArray[CosineSimSum100];
                     break;
 

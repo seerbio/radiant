@@ -81,7 +81,9 @@ namespace {
 
         constexpr double cosineSimSumMS1Min = 0.9;
         const auto terminatorLogic = [cosineSimSumMS1Min](const CandidateScores *cs){
-            return cs->featuresArray[CosineSim100MS1] <= cosineSimSumMS1Min;
+            const float cosineSim100MS1 = cs->featuresArray.isEmpty()
+                ? 0.0f : cs->featuresArray[CosineSim100MS1];
+            return cosineSim100MS1 <= cosineSimSumMS1Min;
         };
 
         const auto terminator = std::remove_if(

@@ -749,15 +749,27 @@ Err PythiaDIAFFWorkflowSharedMethods::buildMsCalibrationReaderRows(
                 }
 
                 row.mzSearchedVec = mzSearchedVals;
-                row.mzFoundMeanVec = cs->featuresArray.mid(MzFoundMean1, top6);
-                row.mzFoundStDevVec = cs->featuresArray.mid(MzFoundStDev1, top6);
-                row.intensityFoundMaxVec = cs->featuresArray.mid(IntensityFoundMax1, top6);
+                if (cs->featuresArray.isEmpty()) {
+                    row.mzFoundMeanVec = QVector<float>(top6, 0.0f);
+                    row.mzFoundStDevVec = QVector<float>(top6, 0.0f);
+                    row.intensityFoundMaxVec = QVector<float>(top6, 0.0f);
+                } else {
+                    row.mzFoundMeanVec = cs->featuresArray.mid(MzFoundMean1, top6);
+                    row.mzFoundStDevVec = cs->featuresArray.mid(MzFoundStDev1, top6);
+                    row.intensityFoundMaxVec = cs->featuresArray.mid(IntensityFoundMax1, top6);
+                }
             }
             else {
                 row.mzSearchedVec = {cs->targetDecoyCandidatePair->mz(cs->isDecoy)};
-                row.mzFoundMeanVec = {cs->featuresArray[Ms1MzMeanFound100]};
-                row.mzFoundStDevVec = {cs->featuresArray[Ms1MzStDevFound100]};
-                row.intensityFoundMaxVec = {cs->featuresArray[Ms1IntensityFound100]};
+                const float mzFoundMean = cs->featuresArray.isEmpty()
+                    ? 0.0f : cs->featuresArray[Ms1MzMeanFound100];
+                const float mzFoundStDev = cs->featuresArray.isEmpty()
+                    ? 0.0f : cs->featuresArray[Ms1MzStDevFound100];
+                const float intensityFoundMax = cs->featuresArray.isEmpty()
+                    ? 0.0f : cs->featuresArray[Ms1IntensityFound100];
+                row.mzFoundMeanVec = {mzFoundMean};
+                row.mzFoundStDevVec = {mzFoundStDev};
+                row.intensityFoundMaxVec = {intensityFoundMax};
             }
 
             return row;
