@@ -338,11 +338,23 @@ TargetDecoyCandidatePairScoretron2::TargetDecoyCandidatePairScoretron2()
 {}
 
 TargetDecoyCandidatePairScoretron2::~TargetDecoyCandidatePairScoretron2() {
+    releaseScoringData();
+}
+
+void TargetDecoyCandidatePairScoretron2::releaseScoringData() {
+    clearTargetKeyScoringContextCache();
     delete m_turboXICMS1;
+    m_turboXICMS1 = nullptr;
     delete m_msFrameMS1;
+    m_msFrameMS1 = nullptr;
     for (MsFrame *msFrame : m_mzTargetKeyVsMsFramePntr) {
         delete msFrame;
     }
+    m_mzTargetKeyVsMsFramePntr.clear();
+    m_diaTargetFrames.clear();
+    m_ms1ScanNumberVsScanPoints.clear();
+    m_scanNumberVsScanTime.clear();
+    m_uniqueTandemMsScanInfos.clear();
 }
 
 class TargetDecoyPairParallelInput {
@@ -386,7 +398,7 @@ Err TargetDecoyCandidatePairScoretron2::init(
     e = ErrorUtils::isTrue(pythiaParameters.isValid()); ree;
     e = ErrorUtils::isTrue(msReaderPointerAcc->ptr->isInit()); ree;
 
-    clearTargetKeyScoringContextCache();
+    releaseScoringData();
 
     m_msReaderPointerAcc = msReaderPointerAcc;
     m_pythiaParameters = pythiaParameters;

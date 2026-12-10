@@ -38,6 +38,9 @@
 #include <QtConcurrent/QtConcurrent>
 
 #include <algorithm>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "PythiaDIAFFWorkflowAlgos/PythiaDIAFFWorkflowSharedMethods.h"
 
@@ -343,13 +346,10 @@ namespace {
         const QVector<CandidateScores*> &candidateScoresPntrs,
         bool writeShortReport,
         const QString &outputFolderPath,
-        MsReaderPointerAcc *msReaderPointerAcc
+        const QString &msDataFilePath,
+        bool includeIonMobility
         ) {
         ERR_INIT
-
-        const bool includeIonMobility = msReaderPointerAcc != nullptr
-            && !msReaderPointerAcc->ptr.isNull()
-            && msReaderPointerAcc->ptr->hasIonMobility();
 
         if (writeShortReport) {
 
@@ -363,7 +363,7 @@ namespace {
                     }
                     );
 
-            QString resultsFilePath = msReaderPointerAcc->ptr->filePath() + S_GLOBAL_SETTINGS.DOT_RADIANT_DIA_FILE_EXTENSION;
+            QString resultsFilePath = msDataFilePath + S_GLOBAL_SETTINGS.DOT_RADIANT_DIA_FILE_EXTENSION;
 
             if (!outputFolderPath.isEmpty()) {
                 const QFileInfo fileInfo(resultsFilePath);
@@ -385,7 +385,7 @@ namespace {
                 }
                 );
 
-        QString resultsFilePath = msReaderPointerAcc->ptr->filePath() + S_GLOBAL_SETTINGS.DOT_RADIANT_DIA_FILE_EXTENSION;
+        QString resultsFilePath = msDataFilePath + S_GLOBAL_SETTINGS.DOT_RADIANT_DIA_FILE_EXTENSION;
 
         if (!outputFolderPath.isEmpty()) {
             const QFileInfo fileInfo(resultsFilePath);
@@ -435,18 +435,16 @@ namespace {
         const QVector<CandidateScores*> &candidateScoresPntrs,
         const QString &suffix,
         const QString &outputFolderPath,
-        const MsReaderPointerAcc *msReaderPointerAcc
+        const QString &msDataFilePath
         ) {
 
         ERR_INIT
 
-        if (candidateScoresPntrs.isEmpty()
-            || msReaderPointerAcc == nullptr
-            || msReaderPointerAcc->ptr.isNull()) {
+        if (candidateScoresPntrs.isEmpty() || msDataFilePath.isEmpty()) {
             ERR_RETURN
         }
 
-        QString resultsFilePath = msReaderPointerAcc->ptr->filePath()
+        QString resultsFilePath = msDataFilePath
                                   + S_GLOBAL_SETTINGS.DOT_RADIANT_DIA_FILE_EXTENSION
                                   + suffix;
 
@@ -648,6 +646,9 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
           && m_pythiaParameters.analysisScanTimeMax > m_pythiaParameters.analysisScanTimeMin;
     e = msReaderPointerAcc.openFile(msDataFilePath); ree;
 
+    const QString msFilePathForOutput = msReaderPointerAcc.ptr->filePath();
+    const bool includeIonMobilityForOutput = msReaderPointerAcc.ptr->hasIonMobility();
+
     if (hasAnalysisScanTimeRange) {
         e = msReaderPointerAcc.ptr->restrictScanTimeRange(
             static_cast<ScanTime>(m_pythiaParameters.analysisScanTimeMin),
@@ -743,6 +744,12 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
         &targetCountBelowFDRThreshold
      ); ree;
 
+    m_targetDecoyCandidatePairScoretron.releaseScoringData();
+    msReaderPointerAcc.ptr->closeFile();
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+
     QVector<CandidateScores*> candidateScoresTargetsAndDecoys;
     e = PythiaDIAFFWorkflowSharedMethods::buildCandidateScoresPtrs(
         m_candidateScorePairs,
@@ -770,7 +777,7 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
     bool usedDiscriminantFallback = false;
     e = applyNeuralNetClassifier(
             candidateScoresTargetsAndDecoys,
-            &msReaderPointerAcc,
+            msFilePathForOutput,
             S_GLOBAL_SETTINGS.NUMBER_OF_THE_BEAST,
             &candidateScoreClassifierPntrs,
             &usedDiscriminantFallback
@@ -886,7 +893,8 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
             candidateScoreClassifierPntrs,
             m_pythiaParameters.shortReport,
             m_outputFolderPath,
-            &msReaderPointerAcc
+            msFilePathForOutput,
+            includeIonMobilityForOutput
             ); ree;
     }
 
@@ -1722,7 +1730,7 @@ Err PythiaDIAFFWorkflow::applyFragmentCompetition(QVector<CandidateScores*> *can
 
 Err PythiaDIAFFWorkflow::applyNeuralNetClassifier(
         const QVector<CandidateScores*> &candidateScoresTargetsAndDecoys,
-        const MsReaderPointerAcc *msReaderPointerAcc,
+        const QString &msDataFilePath,
         int seed,
         QVector<CandidateScores*> *candidateScoreClassifier,
         bool *usedDiscriminantFallback
@@ -1755,7 +1763,7 @@ Err PythiaDIAFFWorkflow::applyNeuralNetClassifier(
             candidateScoresTargetsAndDecoysNeuralNet,
             QStringLiteral(".scored_candidates.tsv"),
             m_outputFolderPath,
-            msReaderPointerAcc
+            msDataFilePath
             ); ree;
     }
 
@@ -1869,7 +1877,7 @@ Err PythiaDIAFFWorkflow::applyNeuralNetClassifier(
             candidateScoresTargetsAndDecoysNeuralNet,
             QStringLiteral(".nn_candidates.tsv"),
             m_outputFolderPath,
-            msReaderPointerAcc
+            msDataFilePath
             ); ree;
     }
 

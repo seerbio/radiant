@@ -141,6 +141,8 @@ public:
 
     Err buildMzTargetKeyVsMsFrames();
 
+    void releaseScoringData();
+
     void setUseAdaptiveIonMobilityCentering(bool useAdaptiveIonMobilityCentering);
 
 private:

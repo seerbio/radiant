@@ -113,7 +113,7 @@ private:
 
     Err applyNeuralNetClassifier(
         const QVector<CandidateScores*> &candidateScoresTargetsAndDecoys,
-        const MsReaderPointerAcc *msReaderPointerAcc,
+        const QString &msDataFilePath,
         int seed,
         QVector<CandidateScores*> *candidateScoreClassifier,
         bool *usedDiscriminantFallback
