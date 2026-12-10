@@ -353,13 +353,8 @@ Err MsCalibratomaticSettertron::buildCalibration(MsCalibratomatic *msCalibratoma
                 MSLevelEnum::MS1
                 ); ree;
 
-            // e = recalibrateMzVals(
-            //         MSLevelEnum::MS1,
-            //         m_targetDecoyCandidatePairScoretron->diaTargetFrames(),
-            //         m_targetDecoyCandidatePairScoretron->ms1ScanNumberVsScanPoints()
-            //         ); ree;
-
-            e = m_targetDecoyCandidatePairScoretron->reloadTurboXICMS1(); ree;
+            // MS1 scan points are not recalibrated here, so their TurboXIC
+            // index does not need to be rebuilt after updating the coefficients.
 
             break;
         }
