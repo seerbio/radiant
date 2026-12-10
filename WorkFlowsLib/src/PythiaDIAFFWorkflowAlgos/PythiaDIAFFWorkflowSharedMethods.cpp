@@ -193,13 +193,11 @@ namespace {
         }
 
         const float massTol = MathUtils::calculatePPM(ms2Ion.mz, ppmTolerance);
-        const XICPoints xicPoints = turboXic.extractPointsXIC(ms2Ion.mz - massTol, ms2Ion.mz + massTol);
+        const XICPoints xicPoints = turboXic.extractPointsXIC(
+            ms2Ion.mz - massTol, ms2Ion.mz + massTol, frameIndexMin, frameIndexMax, true);
 
         double maxIntensity = 0.0;
         for (const XICPoint &xicPoint : xicPoints) {
-            if (xicPoint.scanNumber < frameIndexMin || xicPoint.scanNumber > frameIndexMax) {
-                continue;
-            }
             if (xicPoint.intensity <= maxIntensity) {
                 continue;
             }
