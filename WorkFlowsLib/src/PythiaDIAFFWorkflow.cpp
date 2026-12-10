@@ -1479,53 +1479,132 @@ namespace {
     }
 
     Err minMaxScaleScores(
-            const QVector<KarnnNNTarget> &karnnNNTargets,
-            QVector<KarnnNNTarget> *karnnNNTargetsNorm
+            QVector<KarnnNNTarget> *karnnNNTargets
             ) {
 
         ERR_INIT
 
-        e = ErrorUtils::isNotEmpty(karnnNNTargets); ree;
+        e = ErrorUtils::isNotEmpty(*karnnNNTargets); ree;
 
-        QVector<QVector<float>> vecs;
-        std::transform(
-                karnnNNTargets.begin(),
-                karnnNNTargets.end(),
-                std::back_inserter(vecs),
-                [](const KarnnNNTarget &kt){return kt.scoreVecNormalized;}
-                );
+        const int nRows = karnnNNTargets->size();
+        const int nCols = karnnNNTargets->first().scoreVecNormalized.size();
+        if (nCols <= 0) {
+            ERR_RETURN
+        }
 
-        Eigen::MatrixX<float> mat = EigenUtils::convertQVectorsToEigenMatrix(vecs);
-        EigenUtils::minMaxScaleMatrix(&mat);
-        const QVector<QVector<float>> vecsNorm = EigenUtils::convertEigenMatrixToQVectors(mat);
+        if (nRows < 4096) {
+            QVector<QVector<float>> vecs;
+            vecs.reserve(nRows);
+            for (const KarnnNNTarget &kt : *karnnNNTargets) {
+                vecs.push_back(kt.scoreVecNormalized);
+            }
+            Eigen::MatrixX<float> mat = EigenUtils::convertQVectorsToEigenMatrix(vecs);
+            EigenUtils::minMaxScaleMatrix(&mat);
+            const QVector<QVector<float>> vecsNorm = EigenUtils::convertEigenMatrixToQVectors(mat);
+            for (int i = 0; i < nRows; ++i) {
+                (*karnnNNTargets)[i].scoreVecNormalized = vecsNorm.at(i);
+            }
+            ERR_RETURN
+        }
 
-        e = ErrorUtils::isEqual(vecsNorm.size(), karnnNNTargets.size()); ree;
+        const int chunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), nRows);
+        const int chunkSize = (nRows + chunks - 1) / chunks;
+        std::vector<std::vector<float>> chunkMins(static_cast<size_t>(chunks), std::vector<float>(static_cast<size_t>(nCols), std::numeric_limits<float>::infinity()));
+        std::vector<std::vector<float>> chunkMaxs(static_cast<size_t>(chunks), std::vector<float>(static_cast<size_t>(nCols), -std::numeric_limits<float>::infinity()));
+        std::vector<std::vector<uint8_t>> chunkHasNaN(static_cast<size_t>(chunks), std::vector<uint8_t>(static_cast<size_t>(nCols), 0));
 
-        for (int i = 0; i < vecsNorm.size(); i++) {
-            KarnnNNTarget ktNew = karnnNNTargets.at(i);
-            ktNew.scoreVecNormalized = vecsNorm.at(i);
-            karnnNNTargetsNorm->push_back(ktNew);
+        {
+            QVector<QFuture<void>> futs;
+            futs.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(nRows, start + chunkSize);
+                if (start >= end) break;
+                futs.push_back(QtConcurrent::run([karnnNNTargets, &chunkMins, &chunkMaxs, &chunkHasNaN, nCols, c, start, end]() {
+                    float *cMin = chunkMins[static_cast<size_t>(c)].data();
+                    float *cMax = chunkMaxs[static_cast<size_t>(c)].data();
+                    uint8_t *cNaN = chunkHasNaN[static_cast<size_t>(c)].data();
+                    for (int r = start; r < end; ++r) {
+                        const float *row = karnnNNTargets->at(r).scoreVecNormalized.constData();
+                        for (int j = 0; j < nCols; ++j) {
+                            const float v = row[j];
+                            if (std::isnan(v)) {
+                                cNaN[j] = 1;
+                                continue;
+                            }
+                            if (v < cMin[j]) cMin[j] = v;
+                            if (v > cMax[j]) cMax[j] = v;
+                        }
+                    }
+                }));
+            }
+            for (auto &f : futs) f.waitForFinished();
+        }
+
+        std::vector<float> minVals(static_cast<size_t>(nCols), std::numeric_limits<float>::infinity());
+        std::vector<float> invDiffs(static_cast<size_t>(nCols), 1.0f);
+        std::vector<uint8_t> colHasNaN(static_cast<size_t>(nCols), 0);
+        for (int j = 0; j < nCols; ++j) {
+            float mn = std::numeric_limits<float>::infinity();
+            float mx = -std::numeric_limits<float>::infinity();
+            uint8_t hn = 0;
+            for (int c = 0; c < chunks; ++c) {
+                if (c * chunkSize >= nRows) break;
+                hn |= chunkHasNaN[static_cast<size_t>(c)][static_cast<size_t>(j)];
+                mn = std::min(mn, chunkMins[static_cast<size_t>(c)][static_cast<size_t>(j)]);
+                mx = std::max(mx, chunkMaxs[static_cast<size_t>(c)][static_cast<size_t>(j)]);
+            }
+            colHasNaN[static_cast<size_t>(j)] = hn;
+            minVals[static_cast<size_t>(j)] = mn;
+            invDiffs[static_cast<size_t>(j)] = std::max(mx - mn, std::numeric_limits<float>::min());
+        }
+
+        {
+            QVector<QFuture<void>> futs;
+            futs.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(nRows, start + chunkSize);
+                if (start >= end) break;
+                futs.push_back(QtConcurrent::run([karnnNNTargets, &minVals, &invDiffs, &colHasNaN, nCols, start, end]() {
+                    const float *mn = minVals.data();
+                    const float *df = invDiffs.data();
+                    const uint8_t *hn = colHasNaN.data();
+                    for (int r = start; r < end; ++r) {
+                        float *row = (*karnnNNTargets)[r].scoreVecNormalized.data();
+                        for (int j = 0; j < nCols; ++j) {
+                            if (hn[j]) {
+                                row[j] = 0.0f;
+                                continue;
+                            }
+                            const float v = (row[j] - mn[j]) / df[j];
+                            row[j] = std::isnan(v) ? 0.0f : v;
+                        }
+                    }
+                }));
+            }
+            for (auto &f : futs) f.waitForFinished();
         }
 
         ERR_RETURN
     }
 
     Err buildNeuralNetFamilyTranches(
-            const QVector<KarnnNNTarget> &karnnNNTargets,
+            QVector<KarnnNNTarget> *karnnNNTargets,
             int foldCount,
             QVector<QVector<KarnnNNTarget>> *tranches
             ) {
 
         ERR_INIT
 
-        if (tranches == nullptr || karnnNNTargets.isEmpty() || foldCount < 2
-            || foldCount > karnnNNTargets.size()) {
+        if (tranches == nullptr || karnnNNTargets == nullptr || karnnNNTargets->isEmpty() || foldCount < 2
+            || foldCount > karnnNNTargets->size()) {
             rrr(eValueError);
         }
 
-        const int n = karnnNNTargets.size();
+        const int n = karnnNNTargets->size();
         QVector<QString> familyNames(n);
-        for (const KarnnNNTarget &target : karnnNNTargets) {
+        for (const KarnnNNTarget &target : *karnnNNTargets) {
             if (target.candidateScores == nullptr
                 || target.candidateScores->targetDecoyCandidatePair == nullptr) {
                 rrr(eValueError);
@@ -1534,7 +1613,7 @@ namespace {
         if (n < 4096) {
             for (int row = 0; row < n; ++row) {
                 familyNames[row] = NeuralNetFamilyFolds::canonicalFamily(
-                    karnnNNTargets.at(row).candidateScores->targetDecoyCandidatePair->peptideStringWithMods());
+                    karnnNNTargets->at(row).candidateScores->targetDecoyCandidatePair->peptideStringWithMods());
             }
         } else {
             const int chunks = std::min(n, ParallelUtils::globalThreadPoolThreadCount());
@@ -1545,10 +1624,10 @@ namespace {
                 const int start = c * chunkSize;
                 const int end = std::min(n, start + chunkSize);
                 if (start >= end) break;
-                futs.push_back(QtConcurrent::run([&karnnNNTargets, &familyNames, start, end]() {
+                futs.push_back(QtConcurrent::run([karnnNNTargets, &familyNames, start, end]() {
                     for (int row = start; row < end; ++row) {
                         familyNames[row] = NeuralNetFamilyFolds::canonicalFamily(
-                            karnnNNTargets.at(row).candidateScores->targetDecoyCandidatePair->peptideStringWithMods());
+                            karnnNNTargets->at(row).candidateScores->targetDecoyCandidatePair->peptideStringWithMods());
                     }
                 }));
             }
@@ -1560,10 +1639,17 @@ namespace {
             rrr(eValueError);
         }
 
+        std::vector<int> foldCounts(static_cast<size_t>(foldCount), 0);
+        for (int row = 0; row < n; ++row) {
+            ++foldCounts[static_cast<size_t>(rowFolds.at(row))];
+        }
         tranches->clear();
         tranches->resize(foldCount);
-        for (int row = 0; row < karnnNNTargets.size(); ++row) {
-            (*tranches)[rowFolds.at(row)].push_back(karnnNNTargets.at(row));
+        for (int f = 0; f < foldCount; ++f) {
+            (*tranches)[f].reserve(foldCounts[static_cast<size_t>(f)]);
+        }
+        for (int row = 0; row < n; ++row) {
+            (*tranches)[rowFolds.at(row)].push_back(std::move((*karnnNNTargets)[row]));
         }
 
         ERR_RETURN
@@ -1580,11 +1666,11 @@ namespace {
         e = ErrorUtils::isNotEmpty(candidateScoresTargetsAndDecoysFDRFiltered); ree;
 
         const int n = candidateScoresTargetsAndDecoysFDRFiltered.size();
-        QVector<KarnnNNTarget> karnnNNTargets(n);
+        karnnNNTargetsNorm->resize(n);
         if (n < 4096) {
             for (int i = 0; i < n; i++) {
                 CandidateScores *cs = candidateScoresTargetsAndDecoysFDRFiltered.at(i);
-                KarnnNNTarget &karnnNnTarget = karnnNNTargets[i];
+                KarnnNNTarget &karnnNnTarget = (*karnnNNTargetsNorm)[i];
                 karnnNnTarget.candidateScores = cs;
                 karnnNnTarget.scoreVecNormalized = CandidateScores::selectFeaturesArrayFeatures(
                     cs->featuresArray,
@@ -1604,10 +1690,10 @@ namespace {
                 const int start = c * chunkSize;
                 const int end = std::min(n, start + chunkSize);
                 if (start >= end) break;
-                futs.push_back(QtConcurrent::run([&candidateScoresTargetsAndDecoysFDRFiltered, &neuralNetFeatures, &karnnNNTargets, start, end]() {
+                futs.push_back(QtConcurrent::run([&candidateScoresTargetsAndDecoysFDRFiltered, &neuralNetFeatures, karnnNNTargetsNorm, start, end]() {
                     for (int i = start; i < end; ++i) {
                         CandidateScores *cs = candidateScoresTargetsAndDecoysFDRFiltered.at(i);
-                        KarnnNNTarget &kt = karnnNNTargets[i];
+                        KarnnNNTarget &kt = (*karnnNNTargetsNorm)[i];
                         kt.candidateScores = cs;
                         kt.scoreVecNormalized = CandidateScores::selectFeaturesArrayFeatures(
                             cs->featuresArray,
@@ -1623,7 +1709,7 @@ namespace {
             for (auto &f : futs) f.waitForFinished();
         }
 
-        e = minMaxScaleScores(karnnNNTargets, karnnNNTargetsNorm); ree;
+        e = minMaxScaleScores(karnnNNTargetsNorm); ree;
 
         ERR_RETURN
     }
@@ -1732,28 +1818,42 @@ namespace {
             }
 
             QVector<QFuture<void>> prepFuts;
-            prepFuts.reserve(numFolds);
+            const int numWorkers = ParallelUtils::globalThreadPoolThreadCount();
             for (int i = 0; i < numFolds; ++i) {
-                prepFuts.push_back(QtConcurrent::run([&, i]() {
-                    float *xDst = foldXFlat[static_cast<size_t>(i)].data();
-                    float *yDst = foldYFlat[static_cast<size_t>(i)].data();
-                    int64_t writeRow = 0;
-                    for (int j = 0; j < numFolds; ++j) {
-                        if (i == j) {
-                            continue;
-                        }
-                        const QVector<KarnnNNTarget> &tr = karnnNNTargetsNormTranched.at(j);
-                        for (int r = 0; r < tr.size(); ++r) {
-                            const KarnnNNTarget &kt = tr.at(r);
-                            std::memcpy(
-                                xDst + writeRow * inputSize,
-                                kt.scoreVecNormalized.constData(),
-                                static_cast<size_t>(inputSize) * sizeof(float));
-                            yDst[writeRow] = get_nn_decoy_label(kt);
-                            ++writeRow;
+                float *xDstBase = foldXFlat[static_cast<size_t>(i)].data();
+                float *yDstBase = foldYFlat[static_cast<size_t>(i)].data();
+                int64_t writeOffset = 0;
+                for (int j = 0; j < numFolds; ++j) {
+                    if (i == j) {
+                        continue;
+                    }
+                    const QVector<KarnnNNTarget> &tr = karnnNNTargetsNormTranched.at(j);
+                    const int trRows = tr.size();
+                    if (trRows > 0) {
+                        const int subChunks = (trRows >= 4096) ? qBound(1, numWorkers / numFolds, 8) : 1;
+                        const int subSize = (trRows + subChunks - 1) / subChunks;
+                        for (int sc = 0; sc < subChunks; ++sc) {
+                            const int rStart = sc * subSize;
+                            const int rEnd = std::min(trRows, rStart + subSize);
+                            if (rStart >= rEnd) break;
+                            const int64_t dstRowOff = writeOffset + rStart;
+                            prepFuts.push_back(QtConcurrent::run([&tr, xDstBase, yDstBase, dstRowOff, inputSize, rStart, rEnd]() {
+                                float *xDst = xDstBase + dstRowOff * inputSize;
+                                float *yDst = yDstBase + dstRowOff;
+                                for (int r = rStart; r < rEnd; ++r) {
+                                    const KarnnNNTarget &kt = tr.at(r);
+                                    std::memcpy(
+                                        xDst,
+                                        kt.scoreVecNormalized.constData(),
+                                        static_cast<size_t>(inputSize) * sizeof(float));
+                                    *yDst++ = get_nn_decoy_label(kt);
+                                    xDst += inputSize;
+                                }
+                            }));
                         }
                     }
-                }));
+                    writeOffset += trRows;
+                }
             }
             for (auto &pf : prepFuts) {
                 pf.waitForFinished();
@@ -1900,13 +2000,36 @@ namespace {
         std::vector<float> xFlat(static_cast<size_t>(nRows) * static_cast<size_t>(inputSize));
         QVector<float> yData;
         yData.resize(static_cast<int>(nRows));
-        for (int64_t i = 0; i < nRows; ++i) {
-            const KarnnNNTarget &kt = karnnNNTargetsNorm.at(static_cast<int>(i));
-            std::memcpy(
-                xFlat.data() + i * inputSize,
-                kt.scoreVecNormalized.constData(),
-                static_cast<size_t>(inputSize) * sizeof(float));
-            yData[static_cast<int>(i)] = get_nn_decoy_label(kt);
+        if (nRows >= 4096) {
+            const int chunks = qBound(1, std::min(8, ParallelUtils::globalThreadPoolThreadCount()), static_cast<int>(nRows));
+            const int64_t chunkSize = (nRows + chunks - 1) / chunks;
+            QVector<QFuture<void>> futs;
+            futs.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int64_t start = c * chunkSize;
+                const int64_t end = std::min(nRows, start + chunkSize);
+                if (start >= end) break;
+                futs.push_back(QtConcurrent::run([&karnnNNTargetsNorm, &xFlat, &yData, inputSize, start, end]() {
+                    for (int64_t i = start; i < end; ++i) {
+                        const KarnnNNTarget &kt = karnnNNTargetsNorm.at(static_cast<int>(i));
+                        std::memcpy(
+                            xFlat.data() + i * inputSize,
+                            kt.scoreVecNormalized.constData(),
+                            static_cast<size_t>(inputSize) * sizeof(float));
+                        yData[static_cast<int>(i)] = get_nn_decoy_label(kt);
+                    }
+                }));
+            }
+            for (auto &f : futs) f.waitForFinished();
+        } else {
+            for (int64_t i = 0; i < nRows; ++i) {
+                const KarnnNNTarget &kt = karnnNNTargetsNorm.at(static_cast<int>(i));
+                std::memcpy(
+                    xFlat.data() + i * inputSize,
+                    kt.scoreVecNormalized.constData(),
+                    static_cast<size_t>(inputSize) * sizeof(float));
+                yData[static_cast<int>(i)] = get_nn_decoy_label(kt);
+            }
         }
 
         e = fdrcLassifierNeuralNet->predictBaggedClassifiersFlat(
@@ -1921,24 +2044,17 @@ namespace {
 
         // 1. Compute 1% FDR cutoff
 
-        // Create temporary candidate scores for FDR calculation using QValueSettertron
-        QVector<CandidateScores> tempCandidateScores;
-        tempCandidateScores.reserve(karnnNNTargetsNorm.size());
-
-        for (int i = 0; i < karnnNNTargetsNorm.size(); ++i) {
-            // Create a temporary copy of the candidate with updated classifier score
-            CandidateScores tempCs = *karnnNNTargetsNorm[i].candidateScores;
-            tempCs.classifierScore = predictions[i];
-            tempCandidateScores.push_back(tempCs);
+        // Create lightweight temporary CandidateScores for FDR calculation using QValueSettertron
+        QVector<CandidateScores> tempCandidateScores(static_cast<int>(nRows));
+        QVector<CandidateScores*> tempCandidateScoresPntrs(static_cast<int>(nRows));
+        for (int i = 0; i < static_cast<int>(nRows); ++i) {
+            const CandidateScores *orig = karnnNNTargetsNorm.at(i).candidateScores;
+            CandidateScores &tmp = tempCandidateScores[i];
+            tmp.targetDecoyCandidatePair = orig->targetDecoyCandidatePair;
+            tmp.isDecoy = orig->isDecoy;
+            tmp.classifierScore = predictions.at(i);
+            tempCandidateScoresPntrs[i] = &tmp;
         }
-
-        QVector<CandidateScores*> tempCandidateScoresPntrs;
-        std::transform(
-            tempCandidateScores.begin(),
-            tempCandidateScores.end(),
-            std::back_inserter(tempCandidateScoresPntrs),
-            [](CandidateScores &cs){return &cs;}
-        );
 
         e = QValueSettertron::setQValueForCandidates(
             QValueSettertron::QValueScoreType::NNClassifierScore,
@@ -2382,7 +2498,7 @@ Err PythiaDIAFFWorkflow::applyNeuralNetClassifier(
 
     QVector<QVector<KarnnNNTarget>> karnnNNTargetsNormTranched;
     e = buildNeuralNetFamilyTranches(
-        karnnNNTargetsNorm,
+        &karnnNNTargetsNorm,
         m_pythiaParameters.baggingSize,
         &karnnNNTargetsNormTranched
         ); ree;
