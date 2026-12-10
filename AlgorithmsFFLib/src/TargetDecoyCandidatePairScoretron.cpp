@@ -21,6 +21,10 @@
 #include <cmath>
 #include <mutex>
 #include <numeric>
+#include <vector>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 class TargetDecoyPairParallelInput;
 
@@ -39,6 +43,8 @@ struct SharedTargetKeyContextSlot {
     Err initErr = eNoError;
     QSharedPointer<TargetKeyScoringContext> context;
     std::atomic<int> remainingSlices{0};
+    bool evictScanPoints = false;
+    std::atomic<int> *evictedWindowCounter = nullptr;
 };
 
 namespace {
@@ -910,13 +916,28 @@ namespace {
 
         struct ContextSliceReleaseGuard {
             SharedTargetKeyContextSlot *slot = nullptr;
+            const QMap<ScanNumber, ScanPoints*> *diaTargetFrame = nullptr;
             ~ContextSliceReleaseGuard() {
                 if (slot != nullptr
                     && slot->remainingSlices.fetch_sub(1, std::memory_order_acq_rel) == 1) {
                     slot->context.clear();
+                    if (slot->evictScanPoints && diaTargetFrame != nullptr) {
+                        for (auto it = diaTargetFrame->constBegin(); it != diaTargetFrame->constEnd(); ++it) {
+                            ScanPoints *sp = it.value();
+                            if (sp != nullptr) {
+                                ScanPoints().swap(*sp);
+                            }
+                        }
+#ifdef __GLIBC__
+                        if (slot->evictedWindowCounter != nullptr
+                            && (slot->evictedWindowCounter->fetch_add(1, std::memory_order_relaxed) + 1) % 16 == 0) {
+                            malloc_trim(0);
+                        }
+#endif
+                    }
                 }
             }
-        } releaseGuard{pi.contextSlot};
+        } releaseGuard{pi.contextSlot, &pi.diaTargetFrame};
 
         if (pi.turboXicMS1) {
             e = ErrorUtils::isTrue(pi.turboXicMS1->isInit()); rree;
@@ -959,7 +980,7 @@ namespace {
             const int scoringTopNMs2Ions = pi.topNMs2Ions;
 
             QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> allCandidateScores;
-            allCandidateScores.reserve(targetDecoyPointers.size() * 2);
+            allCandidateScores.reserve(qMax(16, targetDecoyPointers.size() / 2));
             quint64 zeroTargetDecoyScorePairs = 0;
 
             MsCalibratomatic msCalibratomatic = pi.msCalibratomatic;
@@ -1086,42 +1107,73 @@ namespace {
             qDebug() << "Target key processed in" << pi.targetKey << et.restart() << "mSec";
         }
 
-        return {e, allCandidateScores};
+        allCandidateScores.squeeze();
+        return {e, std::move(allCandidateScores)};
     }
 
     Err executeParallelScoringInputs(
         QVector<TargetDecoyPairParallelInput> *parallelInputs,
-        QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScoresPairsVec
+        QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScoresPairsVec,
+        bool evictScanPointsOnComplete = false
         ) {
 
         ERR_INIT
 
         e = ErrorUtils::isNotEmpty(*parallelInputs); ree;
 
+        std::atomic<int> evictedWindowCounter{0};
         QHash<MzTargetKey, QSharedPointer<SharedTargetKeyContextSlot>> slotsByKey;
         slotsByKey.reserve(parallelInputs->size());
         for (TargetDecoyPairParallelInput &pi : *parallelInputs) {
             auto &slot = slotsByKey[pi.targetKey];
             if (slot.isNull()) {
                 slot = QSharedPointer<SharedTargetKeyContextSlot>::create();
+                slot->evictScanPoints = evictScanPointsOnComplete;
+                slot->evictedWindowCounter = &evictedWindowCounter;
             }
             slot->remainingSlices.fetch_add(1, std::memory_order_relaxed);
             pi.contextSlot = slot.data();
         }
 
-        QFuture<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> futures
-            = QtConcurrent::mapped(*parallelInputs, scoreSingleInput);
-        futures.waitForFinished();
+        const int numInputs = parallelInputs->size();
+        std::vector<Err> sliceErrs(static_cast<size_t>(numInputs), eNoError);
+        std::vector<QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> sliceResults(
+            static_cast<size_t>(numInputs)
+            );
+        std::atomic<int> nextIdx{0};
+
+        const int maxWorkers = qBound(1, QThreadPool::globalInstance()->maxThreadCount(), numInputs);
+        QVector<QFuture<void>> workers;
+        workers.reserve(maxWorkers);
+        for (int w = 0; w < maxWorkers; ++w) {
+            workers.push_back(QtConcurrent::run([&]() {
+                while (true) {
+                    const int i = nextIdx.fetch_add(1, std::memory_order_relaxed);
+                    if (i >= numInputs) {
+                        break;
+                    }
+                    auto res = scoreSingleInput((*parallelInputs)[i]);
+                    sliceErrs[static_cast<size_t>(i)] = res.first;
+                    sliceResults[static_cast<size_t>(i)] = std::move(res.second);
+                }
+            }));
+        }
+        for (auto &wf : workers) {
+            wf.waitForFinished();
+        }
 
         int totalPairs = 0;
-        for (int i = 0; i < parallelInputs->size(); ++i) {
-            const auto &res = futures.resultAt(i);
-            e = res.first; ree;
-            totalPairs += res.second.size();
+        for (int i = 0; i < numInputs; ++i) {
+            e = sliceErrs[static_cast<size_t>(i)]; ree;
+            totalPairs += sliceResults[static_cast<size_t>(i)].size();
         }
         candidateScoresPairsVec->reserve(totalPairs);
-        for (int i = 0; i < parallelInputs->size(); ++i) {
-            candidateScoresPairsVec->append(futures.resultAt(i).second);
+        for (int i = 0; i < numInputs; ++i) {
+            auto &vec = sliceResults[static_cast<size_t>(i)];
+            for (int j = 0; j < vec.size(); ++j) {
+                candidateScoresPairsVec->push_back(std::move(vec[j]));
+            }
+            QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>().swap(vec);
         }
 
         ERR_RETURN
@@ -1167,7 +1219,7 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
             &parallelInputs
             ); ree;
 
-    e = executeParallelScoringInputs(&parallelInputs, candidateScoresPairsVec); ree;
+    e = executeParallelScoringInputs(&parallelInputs, candidateScoresPairsVec, false); ree;
 
     ERR_RETURN
 }
@@ -1182,7 +1234,8 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
         const QVector<MsScanInfo> &msScanInfos,
         const QVector<float> &weights,
         QVector<TargetDecoyCandidatePair*> *targetDecoyCandidateAllPntrs,
-        QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScoresPairsVec
+        QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScoresPairsVec,
+        bool evictScanPointsOnComplete
         ) const {
 
     ERR_INIT
@@ -1211,7 +1264,7 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
             &parallelInputs
             ); ree;
 
-    e = executeParallelScoringInputs(&parallelInputs, candidateScoresPairsVec); ree;
+    e = executeParallelScoringInputs(&parallelInputs, candidateScoresPairsVec, evictScanPointsOnComplete); ree;
 
     ERR_RETURN
 }
