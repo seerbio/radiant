@@ -303,7 +303,11 @@ void resolve(
         chargeBuckets[static_cast<int>(observed[idx].charge)].push_back(idx);
     }
 
-    if (chargeBuckets.size() <= 1 || count < 4096) {
+    const bool hasLargeChargeBucket = std::any_of(
+        chargeBuckets.begin(), chargeBuckets.end(), [](const auto &entry) {
+            return entry.second.size() >= 32768;
+        });
+    if (hasLargeChargeBucket || chargeBuckets.size() <= 1 || count < 4096) {
         for (const auto &entry : chargeBuckets) {
             resolveSingleCharge(observed, entry.second, minimumSharedFragments, retained);
         }
