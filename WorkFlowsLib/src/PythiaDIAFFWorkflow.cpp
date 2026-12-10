@@ -388,8 +388,9 @@ namespace {
         const int n = candidateScoresPntrs.size();
         const std::size_t un = static_cast<std::size_t>(n);
 
-        // Precompute per-row ms2Searched (12 floats) & decoy-mutated peptide string in parallel across all threads.
+        // Precompute per-row ms2Searched (12 floats), ionLabels (12 strings) & decoy-mutated peptide string in parallel.
         std::vector<std::array<float, 12>> mzSearchedRows(un);
+        std::vector<std::array<std::string, 12>> ionLabelRows(un);
         std::vector<std::string> pepWithModsUtf8(un);
         {
             const int chunks = std::min(n, ParallelUtils::globalThreadPoolThreadCount());
@@ -400,17 +401,31 @@ namespace {
                 const int start = c * chunkSize;
                 const int end = std::min(n, start + chunkSize);
                 if (start >= end) break;
-                futs.push_back(QtConcurrent::run([&candidateScoresPntrs, &mzSearchedRows, &pepWithModsUtf8, start, end]() {
+                futs.push_back(QtConcurrent::run([&candidateScoresPntrs, &mzSearchedRows, &ionLabelRows, &pepWithModsUtf8, start, end]() {
                     for (int i = start; i < end; ++i) {
                         const CandidateScores *cs = candidateScoresPntrs.at(i);
                         auto &arr = mzSearchedRows[static_cast<std::size_t>(i)];
                         arr.fill(-1.0f);
+                        auto &lblArr = ionLabelRows[static_cast<std::size_t>(i)];
                         const QVector<MS2Ion> ms2Ions = cs->isDecoy
                             ? cs->targetDecoyCandidatePair->ms2IonsDecoy()
                             : cs->targetDecoyCandidatePair->ms2IonsTarget();
                         const int lim = std::min(12, ms2Ions.size());
                         for (int k = 0; k < lim; ++k) {
                             arr[static_cast<std::size_t>(k)] = ms2Ions.at(k).mz;
+                        }
+                        if (cs->ionLabels.size() >= 12) {
+                            for (int k = 0; k < 12; ++k) {
+                                const QByteArray u = cs->ionLabels.at(k).toUtf8();
+                                lblArr[static_cast<std::size_t>(k)].assign(u.constData(), static_cast<std::size_t>(u.size()));
+                            }
+                        } else {
+                            for (const MS2Ion &msi : ms2Ions) {
+                                if (msi.rank < 12) {
+                                    const QByteArray u = msi.ionLabel.toUtf8();
+                                    lblArr[static_cast<std::size_t>(msi.rank)].assign(u.constData(), static_cast<std::size_t>(u.size()));
+                                }
+                            }
                         }
                         const PeptideStringWithMods origin = cs->targetDecoyCandidatePair->peptideStringWithMods();
                         const QString reported = cs->isDecoy
@@ -589,11 +604,10 @@ namespace {
                     col->floatVals[i] = mzSearchedRows[i][static_cast<std::size_t>(k)];
                 }
             });
-            addCol(lblNames[k], ParquetTypedColumn::Kind::Utf8, [&candidateScoresPntrs, un, k](ParquetTypedColumn *col) {
+            addCol(lblNames[k], ParquetTypedColumn::Kind::Utf8, [&ionLabelRows, un, k](ParquetTypedColumn *col) {
                 col->stringVals.resize(un);
                 for (std::size_t i = 0; i < un; ++i) {
-                    const QByteArray u = candidateScoresPntrs.at(static_cast<int>(i))->ionLabels.at(k).toUtf8();
-                    col->stringVals[i].assign(u.constData(), static_cast<std::size_t>(u.size()));
+                    col->stringVals[i] = std::move(ionLabelRows[i][static_cast<std::size_t>(k)]);
                 }
             });
         }
@@ -757,8 +771,7 @@ namespace {
         }
 
         constexpr int requiredOutputIonCount = 12;
-        return candidateScores->integrations.size() >= requiredOutputIonCount
-               && candidateScores->ionLabels.size() >= requiredOutputIonCount;
+        return candidateScores->integrations.size() >= requiredOutputIonCount;
     }
 
     int removeNonWritableCandidateScores(QVector<CandidateScores*> *candidateScoresPntrs) {

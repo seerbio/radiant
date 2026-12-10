@@ -420,35 +420,60 @@ Err TargetDecoyCandidatePairScoretron2::init(
         e = m_msReaderPointerAcc->ptr->collateMS2MzTargetFrames(&diaTargetFrames); ree;
     }
 
-    if (msReaderPointerAcc->useLazyLoading()) {
-        e = m_msReaderPointerAcc->ptr->getMzTargetScanPoints(
-            S_GLOBAL_SETTINGS.MS1Key,
-            &m_ms1ScanNumberVsScanPoints
-            ); ree;
+    const bool canUseDirectMs1 = !msReaderPointerAcc->useLazyLoading()
+                              && !msReaderPointerAcc->ptr->hasIonMobility()
+                              && m_pythiaParameters.ms1IntensityMinForScoring <= 0.0;
+    if (canUseDirectMs1) {
+        constexpr int msLevel = 1;
+        QMap<ScanNumber, ScanPoints*> ms1FramePtrs;
+        e = m_msReaderPointerAcc->ptr->getScanPoints(msLevel, &ms1FramePtrs); ree;
+        if (!ms1FramePtrs.isEmpty()) {
+            m_msFrameMS1 = new MsFrame;
+            e = m_msFrameMS1->init(ms1FramePtrs, m_msReaderPointerAcc->ptr->getScanNumberVsScanTime()); ree;
+
+            m_turboXICMS1 = new TurboXIC();
+            e = m_turboXICMS1->init(m_msFrameMS1->frameIndexVsScanPoints()); ree;
+
+            // Raw MS1 ScanPoints are no longer needed after m_turboXICMS1 is built (non-IM path).
+            for (ScanPoints *sp : ms1FramePtrs) {
+                if (sp != nullptr) {
+                    sp->clear();
+                    sp->squeeze();
+                }
+            }
+        }
     }
     else {
-        constexpr int msLevel = 1;
-        e = m_msReaderPointerAcc->ptr->getScanPoints(msLevel, &m_ms1ScanNumberVsScanPoints); ree;
+        if (msReaderPointerAcc->useLazyLoading()) {
+            e = m_msReaderPointerAcc->ptr->getMzTargetScanPoints(
+                S_GLOBAL_SETTINGS.MS1Key,
+                &m_ms1ScanNumberVsScanPoints
+                ); ree;
+        }
+        else {
+            constexpr int msLevel = 1;
+            e = m_msReaderPointerAcc->ptr->getScanPoints(msLevel, &m_ms1ScanNumberVsScanPoints); ree;
+        }
+
+        if (!m_ms1ScanNumberVsScanPoints.isEmpty()) {
+            filterMs1ScanPointsByIntensityThreshold(
+                static_cast<float>(m_pythiaParameters.ms1IntensityMinForScoring),
+                &m_ms1ScanNumberVsScanPoints
+                );
+
+            QMap<ScanNumber, ScanPoints*> ms1FramePtrs;
+
+            for (auto it = m_ms1ScanNumberVsScanPoints.begin(); it != m_ms1ScanNumberVsScanPoints.end(); ++it) {
+                ms1FramePtrs.insert(it.key(), &it.value());
+            }
+
+            m_msFrameMS1 = new MsFrame;
+            e = m_msFrameMS1->init(ms1FramePtrs, m_msReaderPointerAcc->ptr->getScanNumberVsScanTime()); ree;
+
+            m_turboXICMS1 = new TurboXIC();
+            e = m_turboXICMS1->init(m_msFrameMS1->frameIndexVsScanPoints()); ree;
+        }
     }
-
-	if (!m_ms1ScanNumberVsScanPoints.isEmpty()) {
-        filterMs1ScanPointsByIntensityThreshold(
-            static_cast<float>(m_pythiaParameters.ms1IntensityMinForScoring),
-            &m_ms1ScanNumberVsScanPoints
-            );
-
-		QMap<ScanNumber, ScanPoints*> ms1FramePtrs;
-
-		for (auto it = m_ms1ScanNumberVsScanPoints.begin(); it != m_ms1ScanNumberVsScanPoints.end(); ++it) {
-			ms1FramePtrs.insert(it.key(), &it.value());
-		}
-
-		m_msFrameMS1 = new MsFrame;
-		e = m_msFrameMS1->init(ms1FramePtrs, m_msReaderPointerAcc->ptr->getScanNumberVsScanTime()); ree;
-
-		m_turboXICMS1 = new TurboXIC();
-		e = m_turboXICMS1->init(m_msFrameMS1->frameIndexVsScanPoints()); ree;
-	}
 
 	if (!diaTargetFrames.isEmpty()) {
 		m_diaTargetFrames = diaTargetFrames;
@@ -1290,7 +1315,6 @@ Err TargetDecoyCandidatePairScoretron2::buildParallelInput(
 
 	if (m_msFrameMS1) {
 		e = ErrorUtils::isTrue(m_msFrameMS1->isValid()); ree;
-		e = ErrorUtils::isNotEmpty(m_ms1ScanNumberVsScanPoints); ree;
 	}
 
     e = ErrorUtils::isNotEmpty(m_mzTargetKeyVsMsFramePntr); ree;
