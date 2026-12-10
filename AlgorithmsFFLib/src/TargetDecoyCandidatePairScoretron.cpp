@@ -1086,7 +1086,7 @@ namespace {
                 qDebug() << "Target key processed in" << pi.targetKey << et.restart() << "mSec";
             }
 
-            outputs.push_back({e, allCandidateScores});
+            outputs.push_back({e, std::move(allCandidateScores)});
         }
 
         return outputs;
@@ -1228,7 +1228,8 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
         const QVector<MsScanInfo> &msScanInfos,
         const QVector<float> &weights,
         QVector<TargetDecoyCandidatePair*> *targetDecoyCandidateAllPntrs,
-        QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScoresPairsVec
+        QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScoresPairsVec,
+        bool evictScanPointsOnComplete
         ) const {
 
     ERR_INIT
@@ -1538,6 +1539,31 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
                         resultsByFlatChunk[flatChunkOffset + chunkIndex]
                             = activeWindow.scoreFutures.at(chunkIndex).result();
                     }
+                    bool windowScoringSucceeded
+                        = setupErrors.at(activeWindow.index) == eNoError
+                       && !activeWindow.scoreFutures.isEmpty();
+                    for (int chunkIndex = 0;
+                         windowScoringSucceeded && chunkIndex < activeWindow.scoreFutures.size();
+                         ++chunkIndex) {
+                        const ChunkResults &chunkResults
+                            = resultsByFlatChunk.at(flatChunkOffset + chunkIndex);
+                        for (const auto &result : chunkResults) {
+                            if (result.first != eNoError) {
+                                windowScoringSucceeded = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (evictScanPointsOnComplete && windowScoringSucceeded) {
+                        const auto targetFrame = m_diaTargetFrames.value(
+                            msScanInfos.at(activeWindow.index).targetKey()
+                            );
+                        for (ScanPoints *scanPoints : targetFrame) {
+                            if (scanPoints != nullptr) {
+                                ScanPoints().swap(*scanPoints);
+                            }
+                        }
+                    }
                     activeWindows.removeAt(activeIndex);
                     madeProgress = true;
                 }
@@ -1555,12 +1581,22 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
     }
     // Match the prior round-robin tranche flattening so score-vector ordering
     // remains stable for downstream consumers.
+    int totalCandidateScorePairs = 0;
+    for (const ChunkResults &chunkResults : resultsByFlatChunk) {
+        for (const auto &result : chunkResults) {
+            totalCandidateScorePairs += result.second.size();
+        }
+    }
+    candidateScoresPairsVec->reserve(totalCandidateScorePairs);
     for (int trancheIndex = 0; trancheIndex < threadCount; ++trancheIndex) {
         for (int chunkIndex = trancheIndex; chunkIndex < resultsByFlatChunk.size(); chunkIndex += threadCount) {
-            const ChunkResults &chunkResults = resultsByFlatChunk.at(chunkIndex);
-            for (const auto &result : chunkResults) {
+            ChunkResults &chunkResults = resultsByFlatChunk[chunkIndex];
+            for (auto &result : chunkResults) {
                 e = result.first; ree;
-                candidateScoresPairsVec->append(result.second);
+                for (int pairIndex = 0; pairIndex < result.second.size(); ++pairIndex) {
+                    candidateScoresPairsVec->push_back(std::move(result.second[pairIndex]));
+                }
+                QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>().swap(result.second);
             }
         }
     }

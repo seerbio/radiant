@@ -1358,7 +1358,8 @@ Err PythiaDIAFFWorkflow::mainAnalysis(
             uniqueMsScanInfos,
             m_weights,
             &m_targetDecoyPairPntrs,
-            &m_candidateScorePairs
+            &m_candidateScorePairs,
+            true
             ); ree
 
     qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "Targets scored" << et.restart() << "mSec";
