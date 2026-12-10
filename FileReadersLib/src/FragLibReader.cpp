@@ -208,18 +208,13 @@ Err FragLibReader::getFragLibReaderRows(
                 fragLibReaderRows
         ); ree;
     }
-    else if (fragLibFilePath.endsWith(S_GLOBAL_SETTINGS.DOT_TSV)) {
-        QList<FragLibReaderRow> tmpRows;
-        FragLibTsvReader fragLibTsvReader;
-        fragLibTsvReader.setEnableTerminalByPenultimateDecoyAnnotationShift(useAlternativeDecoys);
-        e = fragLibTsvReader.getFragLibReaderRows(
-                fragLibFilePath,
-                &tmpRows
-                ); ree;
-        fragLibReaderRows->reserve(tmpRows.size());
-        for (FragLibReaderRow &row : tmpRows) {
-            fragLibReaderRows->push_back(std::move(row));
-        }
+    else if (fragLibFilePath.endsWith(S_GLOBAL_SETTINGS.DOT_TSV)){
+            FragLibTsvReader fragLibTsvReader;
+            fragLibTsvReader.setEnableTerminalByPenultimateDecoyAnnotationShift(useAlternativeDecoys);
+            e = fragLibTsvReader.getFragLibReaderRows(
+                    fragLibFilePath,
+                    fragLibReaderRows
+                    ); ree;
     }
 
     const int countBeforeFilter = fragLibReaderRows->size();
