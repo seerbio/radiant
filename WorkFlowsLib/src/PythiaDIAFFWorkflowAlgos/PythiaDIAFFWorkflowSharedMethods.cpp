@@ -10,11 +10,15 @@
 #include "FDRCLassifierNeuralNet.h"
 #include "MS2Ion.h"
 #include "MsFrame.h"
+#include "ParallelUtils.h"
 #include "QValueSettertron.h"
 #include "TurboXIC.h"
 
+#include <QtConcurrent/QtConcurrent>
 #include <algorithm>
 #include <cmath>
+#include <utility>
+#include <vector>
 #include <QSet>
 
 
@@ -580,6 +584,147 @@ namespace {
         targetDecoyCandidatePairs->erase(terminator, targetDecoyCandidatePairs->end());
     }
 
+    struct CalibrationMzEntry {
+        float mz;
+        int originalIndex;
+    };
+
+    struct CalibrationMzIndex {
+        std::vector<CalibrationMzEntry> entries;
+        std::vector<int> nanIndices;
+    };
+
+    CalibrationMzIndex buildCalibrationMzIndex(
+        const QVector<TargetDecoyCandidatePair*> &targetDecoyCandidatePairs
+        ) {
+
+        CalibrationMzIndex index;
+        index.entries.reserve(static_cast<std::size_t>(targetDecoyCandidatePairs.size()));
+        for (int i = 0; i < targetDecoyCandidatePairs.size(); ++i) {
+            TargetDecoyCandidatePair *candidate = targetDecoyCandidatePairs.at(i);
+            if (candidate == nullptr) {
+                continue;
+            }
+            const float mz = candidate->mz(false);
+            if (std::isnan(mz)) {
+                index.nanIndices.push_back(i);
+            } else {
+                index.entries.push_back({mz, i});
+            }
+        }
+        ParallelUtils::parallelSort(
+            index.entries.begin(),
+            index.entries.end(),
+            [](const CalibrationMzEntry &left, const CalibrationMzEntry &right) {
+                return left.mz < right.mz
+                    || (left.mz == right.mz && left.originalIndex < right.originalIndex);
+            });
+        return index;
+    }
+
+    QPair<Err, QPair<MzTargetKey, QVector<TargetDecoyCandidatePair*>>> filterParallelLogicIndexed(
+        const QVector<TargetDecoyCandidatePair*> &targetDecoyCandidatePairs,
+        const CalibrationMzIndex &mzIndex,
+        const PythiaParameters &pythiaParameters,
+        const MsCalibratomatic *msCalibratomatic,
+        const MsScanInfo &msScanInfo
+        ) {
+
+        if (msScanInfo.msLevel < 2) {
+            return PythiaDIAFFWorkflowSharedMethods::filterParallelLogic(
+                targetDecoyCandidatePairs,
+                pythiaParameters,
+                msCalibratomatic,
+                msScanInfo
+                );
+        }
+
+        const float precursorMzMin = msScanInfo.precursorTargetMz
+            - (msScanInfo.isoWindowLower + pythiaParameters.precursorExtractionWindowThomsons);
+        const float precursorMzMax = msScanInfo.precursorTargetMz
+            + (msScanInfo.isoWindowUpper + pythiaParameters.precursorExtractionWindowThomsons);
+        const bool useIonMobilityFilter = msScanInfo.ionMobilityDriftTime > 0.0f;
+        std::vector<int> matchingIndices;
+
+        const auto appendIfIonMobilityMatches = [&](int originalIndex) {
+            TargetDecoyCandidatePair *candidate = targetDecoyCandidatePairs.at(originalIndex);
+            if (useIonMobilityFilter && !isLibraryIonMobilityInAcquisitionWindow(
+                candidate,
+                pythiaParameters,
+                msCalibratomatic,
+                msScanInfo
+                )) {
+                return;
+            }
+            matchingIndices.push_back(originalIndex);
+        };
+
+        if (std::isnan(precursorMzMin) || std::isnan(precursorMzMax)) {
+            matchingIndices.reserve(mzIndex.entries.size() + mzIndex.nanIndices.size());
+            for (const CalibrationMzEntry &entry : mzIndex.entries) {
+                if (!(entry.mz < precursorMzMin || entry.mz > precursorMzMax)) {
+                    appendIfIonMobilityMatches(entry.originalIndex);
+                }
+            }
+        } else if (precursorMzMin <= precursorMzMax) {
+            const auto first = std::lower_bound(
+                mzIndex.entries.begin(),
+                mzIndex.entries.end(),
+                precursorMzMin,
+                [](const CalibrationMzEntry &entry, float mz) { return entry.mz < mz; });
+            const auto last = std::upper_bound(
+                first,
+                mzIndex.entries.end(),
+                precursorMzMax,
+                [](float mz, const CalibrationMzEntry &entry) { return mz < entry.mz; });
+            matchingIndices.reserve(
+                static_cast<std::size_t>(std::distance(first, last)) + mzIndex.nanIndices.size());
+            for (auto it = first; it != last; ++it) {
+                appendIfIonMobilityMatches(it->originalIndex);
+            }
+        } else {
+            matchingIndices.reserve(mzIndex.nanIndices.size());
+        }
+
+        // The legacy comparisons allow NaN precursor m/z values through.
+        for (int originalIndex : mzIndex.nanIndices) {
+            appendIfIonMobilityMatches(originalIndex);
+        }
+        std::sort(matchingIndices.begin(), matchingIndices.end());
+
+        QVector<TargetDecoyCandidatePair*> filtered;
+        filtered.reserve(static_cast<int>(matchingIndices.size()));
+        for (int originalIndex : matchingIndices) {
+            filtered.push_back(targetDecoyCandidatePairs.at(originalIndex));
+        }
+
+        if (pythiaParameters.verbosity > 0) {
+            qDebug() << "MzTargetKey" << msScanInfo.targetKey() << filtered.size() << "targetDecoyPairs found";
+        }
+        return {eNoError, {msScanInfo.targetKey(), std::move(filtered)}};
+    }
+
+    struct FilterParallelLogicIndexedFunctor {
+        typedef QPair<Err, QPair<MzTargetKey, QVector<TargetDecoyCandidatePair*>>> result_type;
+
+        const QVector<TargetDecoyCandidatePair*> *targetDecoyCandidatePairs;
+        const CalibrationMzIndex *mzIndex;
+        const PythiaParameters *pythiaParameters;
+        const MsCalibratomatic *msCalibratomatic;
+
+        result_type operator()(
+            const MsScanInfo &msScanInfo
+            ) const {
+            return filterParallelLogicIndexed(
+                *targetDecoyCandidatePairs,
+                *mzIndex,
+                *pythiaParameters,
+                msCalibratomatic,
+                msScanInfo
+                );
+        }
+    };
+
 } //namespace
 Err PythiaDIAFFWorkflowSharedMethods::buildUniqueInfoScanKeyVsTargetDecoyCandidatePointers(
         const QVector<TargetDecoyCandidatePair*> &targetDecoyCandidatePairs,
@@ -595,38 +740,41 @@ Err PythiaDIAFFWorkflowSharedMethods::buildUniqueInfoScanKeyVsTargetDecoyCandida
 
     mzTargetKeyVsTargetDecoyCandidatePointers->clear();
 
+    {
+        const CalibrationMzIndex mzIndex = buildCalibrationMzIndex(targetDecoyCandidatePairs);
 #define USE_PARALLEL_FILTERING2
 #ifdef USE_PARALLEL_FILTERING2
-    const auto filterBinder = std::bind(
-        filterParallelLogic,
-        targetDecoyCandidatePairs,
-        pythiaParameters,
-        msCalibratomatic,
-        std::placeholders::_1
-        );
+        const FilterParallelLogicIndexedFunctor filterFunctor {
+            &targetDecoyCandidatePairs,
+            &mzIndex,
+            &pythiaParameters,
+            msCalibratomatic
+        };
 
-    QFuture<QPair<Err, QPair<MzTargetKey ,QVector<TargetDecoyCandidatePair*>>>> futures = QtConcurrent::mapped(
-        msScanInfos,
-        filterBinder
-        );
-    futures.waitForFinished();
-
-    for (const QPair<Err, QPair<MzTargetKey ,QVector<TargetDecoyCandidatePair*>>> &res: futures) {
-        e = res.first; ree;
-        mzTargetKeyVsTargetDecoyCandidatePointers->insert(res.second.first, res.second.second);
-    }
-#else
-    for (const MsScanInfo &msScanInfo : msScanInfos) {
-        QPair<Err, QPair<MzTargetKey ,QVector<TargetDecoyCandidatePair*>>> result = filterParallelLogic(
-            targetDecoyCandidatePairs,
-            pythiaParameters,
-            msCalibratomatic,
-            msScanInfo
+        QFuture<QPair<Err, QPair<MzTargetKey ,QVector<TargetDecoyCandidatePair*>>>> futures = QtConcurrent::mapped(
+            msScanInfos,
+            filterFunctor
             );
-        e = result.first; ree;
-        mzTargetKeyVsTargetDecoyCandidatePointers->insert(result.second.first, result.second.second);
-    }
+        futures.waitForFinished();
+
+        for (const QPair<Err, QPair<MzTargetKey ,QVector<TargetDecoyCandidatePair*>>> &res: futures) {
+            e = res.first; ree;
+            mzTargetKeyVsTargetDecoyCandidatePointers->insert(res.second.first, res.second.second);
+        }
+#else
+        for (const MsScanInfo &msScanInfo : msScanInfos) {
+            QPair<Err, QPair<MzTargetKey ,QVector<TargetDecoyCandidatePair*>>> result = filterParallelLogicIndexed(
+                targetDecoyCandidatePairs,
+                mzIndex,
+                pythiaParameters,
+                msCalibratomatic,
+                msScanInfo
+                );
+            e = result.first; ree;
+            mzTargetKeyVsTargetDecoyCandidatePointers->insert(result.second.first, result.second.second);
+        }
 #endif
+    }
 
     ERR_RETURN
 }

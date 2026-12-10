@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <vector>
 
 class TargetDecoyPairParallelInput;
 
@@ -858,8 +859,47 @@ namespace {
             || isLibraryIonMobilityInAcquisitionWindow(candidate, msScanInfo);
     }
 
-    QVector<TargetDecoyCandidatePair*> filterCandidatesForMsScanInfo(
+    struct MzCandidateEntry {
+        float mz;
+        int originalIndex;
+    };
+
+    struct SortedMzCandidateIndex {
+        std::vector<MzCandidateEntry> entries;
+        std::vector<int> nanIndices;
+    };
+
+    SortedMzCandidateIndex buildSortedMzCandidateIndex(
+        const QVector<TargetDecoyCandidatePair*> &allCandidates
+        ) {
+
+        SortedMzCandidateIndex index;
+        index.entries.reserve(static_cast<std::size_t>(allCandidates.size()));
+        for (int i = 0; i < allCandidates.size(); ++i) {
+            TargetDecoyCandidatePair *candidate = allCandidates.at(i);
+            if (candidate == nullptr) {
+                continue;
+            }
+            const float mz = candidate->mz(false);
+            if (std::isnan(mz)) {
+                index.nanIndices.push_back(i);
+                continue;
+            }
+            index.entries.push_back({mz, i});
+        }
+        ParallelUtils::parallelSort(
+            index.entries.begin(),
+            index.entries.end(),
+            [](const MzCandidateEntry &left, const MzCandidateEntry &right) {
+                return left.mz < right.mz
+                    || (left.mz == right.mz && left.originalIndex < right.originalIndex);
+            });
+        return index;
+    }
+
+    QVector<TargetDecoyCandidatePair*> filterCandidatesForMsScanInfoIndexed(
         const QVector<TargetDecoyCandidatePair*> &allCandidates,
+        const SortedMzCandidateIndex &mzIndex,
         const MsScanInfo &msScanInfo,
         const PythiaParameters &pythiaParameters
         ) {
@@ -868,22 +908,43 @@ namespace {
                           - (msScanInfo.isoWindowLower + pythiaParameters.precursorExtractionWindowThomsons);
         const float mzMax = msScanInfo.precursorTargetMz
                           + (msScanInfo.isoWindowUpper + pythiaParameters.precursorExtractionWindowThomsons);
-        const bool useIonMobilityFilter = msScanInfo.ionMobilityDriftTime > 0.0f;
-        QVector<TargetDecoyCandidatePair*> filteredCandidates;
+        if (mzIndex.entries.empty() || !(mzMin <= mzMax)) {
+            return {};
+        }
 
-        for (TargetDecoyCandidatePair *candidate : allCandidates) {
-            if (!candidateMatchesMsScanInfo(
+        const auto first = std::lower_bound(
+            mzIndex.entries.begin(),
+            mzIndex.entries.end(),
+            mzMin,
+            [](const MzCandidateEntry &entry, float mz) { return entry.mz < mz; });
+        const auto last = std::upper_bound(
+            first,
+            mzIndex.entries.end(),
+            mzMax,
+            [](float mz, const MzCandidateEntry &entry) { return mz < entry.mz; });
+
+        std::vector<int> matchingIndices;
+        matchingIndices.reserve(static_cast<std::size_t>(std::distance(first, last)));
+        const bool useIonMobilityFilter = msScanInfo.ionMobilityDriftTime > 0.0f;
+        for (auto it = first; it != last; ++it) {
+            TargetDecoyCandidatePair *candidate = allCandidates.at(it->originalIndex);
+            if (candidateMatchesMsScanInfo(
                     candidate,
                     mzMin,
                     mzMax,
                     useIonMobilityFilter,
                     msScanInfo
                     )) {
-                continue;
+                matchingIndices.push_back(it->originalIndex);
             }
-            filteredCandidates.push_back(candidate);
         }
+        std::sort(matchingIndices.begin(), matchingIndices.end());
 
+        QVector<TargetDecoyCandidatePair*> filteredCandidates(static_cast<int>(matchingIndices.size()));
+        TargetDecoyCandidatePair **filteredData = filteredCandidates.data();
+        for (std::size_t i = 0; i < matchingIndices.size(); ++i) {
+            filteredData[i] = allCandidates.at(matchingIndices[i]);
+        }
         return filteredCandidates;
     }
 
@@ -902,15 +963,17 @@ namespace {
         }
     };
 
-    struct FilterCandidatesForMsScanInfoFunctor {
+    struct FilterCandidatesForMsScanInfoIndexedFunctor {
         typedef QVector<TargetDecoyCandidatePair*> result_type;
 
         const QVector<TargetDecoyCandidatePair*> *allCandidates;
+        const SortedMzCandidateIndex *mzIndex;
         const PythiaParameters *pythiaParameters;
 
         QVector<TargetDecoyCandidatePair*> operator()(const MsScanInfo &msScanInfo) const {
-            return filterCandidatesForMsScanInfo(
+            return filterCandidatesForMsScanInfoIndexed(
                 *allCandidates,
+                *mzIndex,
                 msScanInfo,
                 *pythiaParameters
                 );
@@ -1333,27 +1396,31 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
     e = ErrorUtils::isAboveThreshold(threadCount, 0, ErrorUtilsParam::ExcludeThreshold); ree;
     e = ErrorUtils::isNotEmpty(msScanInfos); ree;
 
-    const FilterCandidatesForMsScanInfoFunctor filterCandidatesFunctor {
-        targetDecoyCandidateAllPntrs,
-        &m_pythiaParameters
-    };
-    QFuture<QVector<TargetDecoyCandidatePair*>> filteredCandidatesFuture = QtConcurrent::mapped(
-        msScanInfos,
-        filterCandidatesFunctor
-        );
-    filteredCandidatesFuture.waitForFinished();
-
     QVector<QVector<TargetDecoyCandidatePair*>> filteredCandidatesByScanInfo;
     filteredCandidatesByScanInfo.reserve(msScanInfos.size());
     QVector<int> candidateCounts;
     candidateCounts.reserve(msScanInfos.size());
-    for (int scanInfoIndex = 0; scanInfoIndex < msScanInfos.size(); ++scanInfoIndex) {
-        QVector<TargetDecoyCandidatePair*> filteredCandidates
-            = filteredCandidatesFuture.resultAt(scanInfoIndex);
-        candidateCounts.push_back(filteredCandidates.size());
-        filteredCandidatesByScanInfo.push_back(std::move(filteredCandidates));
+    {
+        const SortedMzCandidateIndex mzIndex = buildSortedMzCandidateIndex(*targetDecoyCandidateAllPntrs);
+        const FilterCandidatesForMsScanInfoIndexedFunctor filterCandidatesFunctor {
+            targetDecoyCandidateAllPntrs,
+            &mzIndex,
+            &m_pythiaParameters
+        };
+        QFuture<QVector<TargetDecoyCandidatePair*>> filteredCandidatesFuture = QtConcurrent::mapped(
+            msScanInfos,
+            filterCandidatesFunctor
+            );
+        filteredCandidatesFuture.waitForFinished();
+
+        for (int scanInfoIndex = 0; scanInfoIndex < msScanInfos.size(); ++scanInfoIndex) {
+            QVector<TargetDecoyCandidatePair*> filteredCandidates
+                = filteredCandidatesFuture.resultAt(scanInfoIndex);
+            candidateCounts.push_back(filteredCandidates.size());
+            filteredCandidatesByScanInfo.push_back(std::move(filteredCandidates));
+        }
+        filteredCandidatesFuture = QFuture<QVector<TargetDecoyCandidatePair*>>();
     }
-    filteredCandidatesFuture = QFuture<QVector<TargetDecoyCandidatePair*>>();
 
     const int totalCandidates = std::accumulate(
         candidateCounts.begin(),
@@ -1745,22 +1812,26 @@ Err TargetDecoyCandidatePairScoretron2::buildParallelInput(
     filteredCandidatesByScanInfo.reserve(msScanInfos.size());
     QVector<int> candidateCounts;
     candidateCounts.reserve(msScanInfos.size());
+    {
+        const SortedMzCandidateIndex mzIndex = buildSortedMzCandidateIndex(*targetDecoyCandidateAllPntrs);
+        const FilterCandidatesForMsScanInfoIndexedFunctor filterCandidatesForMsScanInfoFunctor {
+            targetDecoyCandidateAllPntrs,
+            &mzIndex,
+            &m_pythiaParameters
+        };
+        QFuture<QVector<TargetDecoyCandidatePair*>> filteredCandidatesFuture = QtConcurrent::mapped(
+            msScanInfos,
+            filterCandidatesForMsScanInfoFunctor
+            );
+        filteredCandidatesFuture.waitForFinished();
 
-    const FilterCandidatesForMsScanInfoFunctor filterCandidatesForMsScanInfoFunctor {
-        targetDecoyCandidateAllPntrs,
-        &m_pythiaParameters
-    };
-    QFuture<QVector<TargetDecoyCandidatePair*>> filteredCandidatesFuture = QtConcurrent::mapped(
-        msScanInfos,
-        filterCandidatesForMsScanInfoFunctor
-        );
-    filteredCandidatesFuture.waitForFinished();
-
-    for (int scanInfoIndex = 0; scanInfoIndex < msScanInfos.size(); ++scanInfoIndex) {
-        const QVector<TargetDecoyCandidatePair*> filteredCandidates
-            = filteredCandidatesFuture.resultAt(scanInfoIndex);
-        candidateCounts.push_back(filteredCandidates.size());
-        filteredCandidatesByScanInfo.push_back(filteredCandidates);
+        for (int scanInfoIndex = 0; scanInfoIndex < msScanInfos.size(); ++scanInfoIndex) {
+            QVector<TargetDecoyCandidatePair*> filteredCandidates
+                = filteredCandidatesFuture.resultAt(scanInfoIndex);
+            candidateCounts.push_back(filteredCandidates.size());
+            filteredCandidatesByScanInfo.push_back(std::move(filteredCandidates));
+        }
+        filteredCandidatesFuture = QFuture<QVector<TargetDecoyCandidatePair*>>();
     }
 
     const QVector<int> adaptiveSliceCounts
