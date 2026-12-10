@@ -358,8 +358,9 @@ Err MsCalibratomaticSettertron::buildCalibration(MsCalibratomatic *msCalibratoma
             //         m_targetDecoyCandidatePairScoretron->diaTargetFrames(),
             //         m_targetDecoyCandidatePairScoretron->ms1ScanNumberVsScanPoints()
             //         ); ree;
-
-            e = m_targetDecoyCandidatePairScoretron->reloadTurboXICMS1(); ree;
+            // MS1 points are unchanged while recalibrateMzVals(MS1) is disabled;
+            // skip rebuilding m_msFrameMS1 / m_turboXICMS1.
+            // e = m_targetDecoyCandidatePairScoretron->reloadTurboXICMS1(); ree;
 
             break;
         }
