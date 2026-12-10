@@ -149,6 +149,7 @@ namespace {
         const QVector<QVector<float>*> &decoys,
         const Eigen::VectorX<float> &matTargetsSumMean,
         const Eigen::VectorX<float> &matDecoysSumMean,
+        int trancheCountOverride,
         QVector<ParallelLogicInput> *parallelLogicInputs
         ) {
 
@@ -158,9 +159,11 @@ namespace {
         e = ErrorUtils::isEqual(targets.size(), decoys.size()); ree;
         e = ErrorUtils::isEqual(targets.front()->size(), decoys.front()->size()); ree;
 
-        // Keep target/decoy grouping identical and derive it from the configured
-        // worker budget so matching inputs and budgets have matching reductions.
-        const int threadCount = ParallelUtils::globalThreadPoolThreadCount();
+        // When trancheCountOverride > 0, lock the covariance summation chunking
+        // so workflow LDA weights are invariant to worker thread count.
+        const int threadCount = trancheCountOverride > 0
+            ? trancheCountOverride
+            : ParallelUtils::globalThreadPoolThreadCount();
 
         QVector<QVector<QVector<float>*>> targetsTranched;
         e = ParallelUtils::trancheVectorForParallelization(
@@ -197,6 +200,16 @@ Err ClassifierWeightsManager::buildDataClassifier2(
         const QVector<QVector<float>*> &decoys,
         QVector<QVector<float>> *A,
         QVector<float> *b
+) {
+    return buildDataClassifier2(targets, decoys, A, b, -1);
+}
+
+Err ClassifierWeightsManager::buildDataClassifier2(
+        const QVector<QVector<float>*> &targets,
+        const QVector<QVector<float>*> &decoys,
+        QVector<QVector<float>> *A,
+        QVector<float> *b,
+        int trancheCountOverride
 ) {
 
     ERR_INIT
@@ -269,6 +282,7 @@ Err ClassifierWeightsManager::buildDataClassifier2(
         decoys,
         matTargetsSumMean,
         matDecoysSumMean,
+        trancheCountOverride,
         &parallelLogicInputs
         ); ree;
 

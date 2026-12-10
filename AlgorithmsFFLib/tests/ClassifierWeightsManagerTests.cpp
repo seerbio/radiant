@@ -25,6 +25,8 @@ private slots:
 
     static void covarianceMatchesFrozenBits();
 
+    static void covarianceWithFixedTranchesIsThreadCountInvariant();
+
     static void buildDataClassifier1Test();
 
     static void buildDataClassifier2Test();
@@ -368,6 +370,45 @@ void ClassifierWeightsManagerTests::covarianceMatchesFrozenBits() {
                 .arg(covarianceBits(expectedA.at(row).at(col))).toLatin1();
             QVERIFY2(covarianceBits(actualA.at(row).at(col)) == covarianceBits(expectedA.at(row).at(col)),
                      message.constData());
+        }
+    }
+}
+
+void ClassifierWeightsManagerTests::covarianceWithFixedTranchesIsThreadCountInvariant() {
+    struct RestorePool {
+        int previous = QThreadPool::globalInstance()->maxThreadCount();
+        ~RestorePool() { QThreadPool::globalInstance()->setMaxThreadCount(previous); }
+    } restore;
+    constexpr int rows = 257;
+    constexpr int cols = 32;
+    constexpr int fixedTranches = 32;
+    std::mt19937 random(999);
+    QVector<QVector<float>> targetData(rows, QVector<float>(cols));
+    QVector<QVector<float>> decoyData(rows, QVector<float>(cols));
+    QVector<QVector<float>*> targets, decoys;
+    for (int i = 0; i < rows; ++i) {
+        for (int j = 0; j < cols; ++j) {
+            targetData[i][j] = static_cast<float>(static_cast<int>(random() % 200001) - 100000) / 127.0f;
+            decoyData[i][j] = static_cast<float>(static_cast<int>(random() % 200001) - 100000) / 127.0f;
+        }
+        targets.push_back(&targetData[i]);
+        decoys.push_back(&decoyData[i]);
+    }
+    QVector<QVector<float>> refA;
+    QVector<float> refB;
+    QCOMPARE(FrozenCovariance::buildDataClassifier2(targets, decoys, &refA, &refB, fixedTranches), eNoError);
+    for (int workers : {1, 4, 7, 8, 16, 32}) {
+        QThreadPool::globalInstance()->setMaxThreadCount(workers);
+        QVector<QVector<float>> actualA;
+        QVector<float> actualB;
+        QCOMPARE(ClassifierWeightsManager::buildDataClassifier2(targets, decoys, &actualA, &actualB, fixedTranches), eNoError);
+        QCOMPARE(actualA.size(), refA.size());
+        QCOMPARE(actualB.size(), refB.size());
+        for (int r = 0; r < refA.size(); ++r) {
+            QCOMPARE(covarianceBits(actualB.at(r)), covarianceBits(refB.at(r)));
+            for (int c = 0; c < refA.at(r).size(); ++c) {
+                QCOMPARE(covarianceBits(actualA.at(r).at(c)), covarianceBits(refA.at(r).at(c)));
+            }
         }
     }
 }
