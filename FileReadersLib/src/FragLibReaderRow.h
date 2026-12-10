@@ -9,7 +9,17 @@
 #include "FileReadersLib_Exports.h"
 #include "ParquetReader.h"
 
+#include <cstdint>
+
 using namespace Error;
+
+struct PackedFragIon {
+    float mz = 0.0f;
+    float intensity = 0.0f;
+    int16_t ionIndex = 0;
+    uint8_t labelCharge = 1;
+    char series = 0; // 'b', 'y', 'a'
+};
 
 namespace FragLibReaderNamespace {
 
@@ -53,6 +63,9 @@ struct FILEREADERSLIB_EXPORTS FragLibReaderRow : public ParquetReaderInputBase {
     double iM = -1.0;
     int precursorCharge = -1; //TODO include charge as column in fragLib files.
     QString proteinGroups;
+    QVector<PackedFragIon> packedIons;
+    int totalRawFragmentCount = -1;
+    int8_t sequenceValidated = 0;
 
     QMap<QString, QVariant> map() override {
 

@@ -53,7 +53,35 @@ PythiaDIAFFWorkflow::PythiaDIAFFWorkflow()
 , m_neuralNetFeatures(DiscriminantScoretron::featuresNeuralNetwork())
 {}
 
-PythiaDIAFFWorkflow::~PythiaDIAFFWorkflow() = default;
+PythiaDIAFFWorkflow::~PythiaDIAFFWorkflow() {
+    m_targetDecoyPairPntrs.clear();
+    m_targetDecoyCandidatePairManager.clearParallel();
+    const int nRows = m_fragLibReaderRows.size();
+    if (nRows >= 32768) {
+        const int chunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), nRows);
+        const int chunkSize = (nRows + chunks - 1) / chunks;
+        QVector<QFuture<void>> futs;
+        futs.reserve(chunks);
+        for (int c = 0; c < chunks; ++c) {
+            const int start = c * chunkSize;
+            const int end = std::min(nRows, start + chunkSize);
+            if (start >= end) break;
+            futs.push_back(QtConcurrent::run([this, start, end]() {
+                for (int i = start; i < end; ++i) {
+                    FragLibReaderRow &r = m_fragLibReaderRows[i];
+                    QVector<PackedFragIon>().swap(r.packedIons);
+                    QVector<float>().swap(r.mzVals);
+                    QVector<float>().swap(r.intensityVals);
+                    QString().swap(r.ionLabels);
+                    QString().swap(r.proteinGroups);
+                    QString().swap(r.peptideSequenceChargeKey);
+                }
+            }));
+        }
+        for (auto &f : futs) f.waitForFinished();
+    }
+    m_fragLibReaderRows.clear();
+}
 
 Err PythiaDIAFFWorkflow::init(
         const PythiaParameters &pythiaParameters,
@@ -1302,6 +1330,26 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
             includeIonMobilityForOutput
             ); ree;
     }
+
+    const int nPairs = m_candidateScorePairs.size();
+    if (nPairs >= 16384) {
+        const int chunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), nPairs);
+        const int chunkSize = (nPairs + chunks - 1) / chunks;
+        QVector<QFuture<void>> futs;
+        futs.reserve(chunks);
+        for (int c = 0; c < chunks; ++c) {
+            const int start = c * chunkSize;
+            const int end = std::min(nPairs, start + chunkSize);
+            if (start >= end) break;
+            futs.push_back(QtConcurrent::run([this, start, end]() {
+                for (int i = start; i < end; ++i) {
+                    m_candidateScorePairs[i] = {};
+                }
+            }));
+        }
+        for (auto &f : futs) f.waitForFinished();
+    }
+    QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>().swap(m_candidateScorePairs);
 
     ERR_RETURN
 }

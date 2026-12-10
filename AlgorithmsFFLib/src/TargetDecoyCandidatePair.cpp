@@ -41,7 +41,50 @@ PeptideStringWithMods TargetDecoyCandidatePair::peptideStringWithMods() const {
 
 namespace {
 
+    const QString &canonicalIonLabel(char series, int16_t ionIndex, uint8_t labelCharge) {
+        struct LabelCache {
+            // [seriesIdx: 0=b,1=y,2=a][ionIndex: 1..128][chgCode: 0=none, 1..4=^1..^4]
+            QString table[3][129][5];
+            LabelCache() {
+                const char sChars[3] = {'b', 'y', 'a'};
+                for (int s = 0; s < 3; ++s) {
+                    for (int idx = 1; idx <= 128; ++idx) {
+                        const QString base = QLatin1Char(sChars[s]) + QString::number(idx);
+                        table[s][idx][0] = base;
+                        for (int z = 1; z <= 4; ++z) {
+                            table[s][idx][z] = base + QLatin1Char('^') + QString::number(z);
+                        }
+                    }
+                }
+            }
+        };
+        thread_local const LabelCache cache;
+        const int sIdx = (series == 'b') ? 0 : ((series == 'y') ? 1 : 2);
+        return cache.table[sIdx][ionIndex][labelCharge];
+    }
+
     QVector<MS2Ion> buildMS2Ions(const FragLibReaderRow *flrr) {
+        if (flrr->totalRawFragmentCount >= 0) {
+            const int n = flrr->packedIons.size();
+            QVector<MS2Ion> ms2IonsBuilder(n);
+            const PackedFragIon *src = flrr->packedIons.constData();
+            MS2Ion *dst = ms2IonsBuilder.data();
+            for (int i = 0; i < n; ++i) {
+                const PackedFragIon &p = src[i];
+                dst[i].mz = p.mz;
+                dst[i].intensity = p.intensity;
+                dst[i].ionLabel = canonicalIonLabel(p.series, p.ionIndex, p.labelCharge);
+                dst[i].charge = (p.labelCharge == 2) ? 2 : 1;
+                dst[i].rank = static_cast<ushort>(i);
+            }
+            if (ms2IonsBuilder.isEmpty()) {
+                qDebug()
+                << qPrintable(S_GLOBAL_TIMER.elapsed())
+                << "No MS2 ions found for"
+                << flrr->peptideSequenceChargeKey;
+            }
+            return ms2IonsBuilder;
+        }
 
         const QStringList ionLabelsSplit = flrr->ionLabels.split(S_GLOBAL_SETTINGS.SEPARATOR, Qt::SkipEmptyParts);
 
@@ -124,6 +167,7 @@ namespace {
         const double cTermDeltaMassCharge2 = cTermDeltaMass / 2.0;
 
         QVector<MS2Ion> ms2IonDecoys;
+        ms2IonDecoys.reserve(ms2IonTarget.size());
 
         for (const MS2Ion &ms2Ion : ms2IonTarget) {
 
@@ -244,7 +288,9 @@ float TargetDecoyCandidatePair::iIM() const {
 }
 
 int TargetDecoyCandidatePair::totalFragmentCount() const {
-    return m_fragLibReaderRowPntr->mzVals.size();
+    return (m_fragLibReaderRowPntr->totalRawFragmentCount >= 0)
+        ? m_fragLibReaderRowPntr->totalRawFragmentCount
+        : m_fragLibReaderRowPntr->mzVals.size();
 }
 
 void TargetDecoyCandidatePair::setPeptideStringWithMods(const PeptideStringWithMods &peptideStringWithMods) {

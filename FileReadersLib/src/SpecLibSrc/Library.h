@@ -5,10 +5,12 @@
 #ifndef LIBRARY_H
 #define LIBRARY_H
 
+#include "AminoAcids.h"
 #include "ChemConstants.h"
 #include "Error.h"
 #include "FileReadersLib_Exports.h"
 #include "FragLibReaderRow.h"
+#include "ParallelUtils.h"
 #include "PeptideStringWithMods.h"
 #include "Readers.h"
 #include "SpecLibStructures.h"
@@ -100,18 +102,19 @@ public:
 	static EntryConversionResult convertEntry(
 		const Entry &entry,
 		const std::string &precursor,
-		const std::vector<PG> &proteinIds
+		const QVector<QString> &sharedProteinGroups
 		) {
 		ERR_INIT
 		EntryConversionResult result;
 
 		FragLibReaderRow flrr;
-		flrr.proteinGroups = QString::fromStdString(proteinIds.at(entry.pidIndex).names);
+		flrr.proteinGroups = sharedProteinGroups.at(entry.pidIndex);
 
 		QString specLibPeptide = QString::fromStdString(precursor);
 		const QChar specLibPeptideCharge = specLibPeptide.back();
 		specLibPeptide.chop(1);
 		const PeptideString peptideString = PeptideStringWithMods(specLibPeptide).removeUniModChars();
+		flrr.sequenceValidated = AminoAcids::validPeptideSequence(peptideString) ? 1 : -1;
 		specLibPeptide += '|' + specLibPeptideCharge;
 
 		flrr.peptideSequenceChargeKey = specLibPeptide;
@@ -126,8 +129,10 @@ public:
 		flrr.mass = (entry.target.mz * static_cast<float>(flrr.precursorCharge))
 			- (ChemConstants::PROTON * flrr.precursorCharge);
 
-		QStringList ionLabelsList;
-		ionLabelsList.reserve(fragmentsSize);
+		const QString sep = S_GLOBAL_SETTINGS.SEPARATOR;
+		QString ionLabelsJoined;
+		ionLabelsJoined.reserve(fragmentsSize * 5);
+		const int peptideLen = peptideString.size();
 		for (int fragmentIndex = 0; fragmentIndex < fragmentsSize; ++fragmentIndex) {
 			const Product &fragment = entry.target.fragments.at(fragmentIndex);
 			const float intensityVal = fragment.height;
@@ -139,36 +144,34 @@ public:
 				continue;
 			}
 
+			const int ionTypeInt = static_cast<int>(static_cast<unsigned int>(fragment.type));
+			if (ionTypeInt < 1 || ionTypeInt > 2) {
+				result.error = eValueError;
+				return result;
+			}
+
 			flrr.mzVals.push_back(fragment.mz);
 			flrr.intensityVals.push_back(intensityVal);
-			IonLabel ionLabel;
-			e = extractIonLabel(
-				static_cast<unsigned int>(fragment.index),
-				static_cast<unsigned int>(fragment.type),
-				static_cast<unsigned int>(fragment.charge),
-				static_cast<unsigned int>(fragment.loss),
-				peptideString.size(),
-				&ionLabel
-				); rree;
-			ionLabelsList.push_back(ionLabel);
+
+			if (!ionLabelsJoined.isEmpty()) {
+				ionLabelsJoined.append(sep);
+			}
+			const int ionIndex = (ionTypeInt == 1)
+				? static_cast<int>(static_cast<unsigned int>(fragment.index))
+				: (peptideLen - static_cast<int>(static_cast<unsigned int>(fragment.index)));
+			ionLabelsJoined.append(QLatin1Char(ionTypeInt == 1 ? 'b' : 'y'));
+			ionLabelsJoined.append(QString::number(ionIndex));
+			const unsigned int ionCharge = static_cast<unsigned int>(fragment.charge);
+			if (ionCharge > 1) {
+				ionLabelsJoined.append(QLatin1Char('^'));
+				ionLabelsJoined.append(QString::number(static_cast<int>(ionCharge)));
+			}
 		}
-		flrr.ionLabels = ionLabelsList.join(S_GLOBAL_SETTINGS.SEPARATOR);
+		flrr.ionLabels = std::move(ionLabelsJoined);
 		result.error = e;
-		result.row = flrr;
+		result.row = std::move(flrr);
 		return result;
 	}
-
-	struct EntryConverter {
-		typedef EntryConversionResult result_type;
-		const Library *library;
-		result_type operator()(int index) const {
-			return convertEntry(
-				library->entries.at(index),
-				library->precursors.at(index),
-				library->proteinIds
-				);
-		}
-	};
 
 	static Err extractIonLabel(
 		unsigned int ionIndexRaw,
@@ -244,33 +247,83 @@ public:
 			Readers::readVector(input, elution_groups);
 		}
 
-		fragLibReaderRows->reserve(static_cast<int>(entries.size()));
-		QVector<int> entryIndices;
-		entryIndices.reserve(static_cast<int>(entries.size()));
-		for (int i = 0; i < static_cast<int>(entries.size()); ++i) {
-			entryIndices.push_back(i);
+		const int numEntries = static_cast<int>(entries.size());
+		QVector<QString> sharedProteinGroups(static_cast<int>(proteinIds.size()));
+		for (int p = 0; p < static_cast<int>(proteinIds.size()); ++p) {
+			sharedProteinGroups[p] = QString::fromStdString(proteinIds[static_cast<size_t>(p)].names);
 		}
 
-		const EntryConverter convert{this};
-		int droppedFragmentCount = 0;
-		int affectedPrecursorCount = 0;
-		const QFuture<EntryConversionResult> results = QtConcurrent::mapped(entryIndices, convert);
-		for (const EntryConversionResult &result : results.results()) {
-			e = result.error; ree;
-			droppedFragmentCount += result.droppedFragmentCount;
-			if (result.affectedPrecursor) {
-				affectedPrecursorCount++;
+		fragLibReaderRows->reserve(numEntries);
+		if (numEntries > 0) {
+			const int numChunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), numEntries);
+			const int chunkSize = (numEntries + numChunks - 1) / numChunks;
+			std::vector<Err> chunkErrs(static_cast<size_t>(numChunks), eNoError);
+			std::vector<int> chunkDropped(static_cast<size_t>(numChunks), 0);
+			std::vector<int> chunkAffected(static_cast<size_t>(numChunks), 0);
+			std::vector<std::vector<FragLibReaderRow>> chunkRows(static_cast<size_t>(numChunks));
+
+			QVector<QFuture<void>> futs;
+			futs.reserve(numChunks);
+			for (int c = 0; c < numChunks; ++c) {
+				const int start = c * chunkSize;
+				const int end = std::min(numEntries, start + chunkSize);
+				if (start >= end) {
+					break;
+				}
+				futs.push_back(QtConcurrent::run([&, c, start, end]() {
+					auto &outVec = chunkRows[static_cast<size_t>(c)];
+					outVec.reserve(static_cast<size_t>(end - start));
+					int droppedLocal = 0;
+					int affectedLocal = 0;
+					for (int idx = start; idx < end; ++idx) {
+						EntryConversionResult res = convertEntry(
+							entries[static_cast<size_t>(idx)],
+							precursors[static_cast<size_t>(idx)],
+							sharedProteinGroups
+							);
+						if (res.error != eNoError) {
+							chunkErrs[static_cast<size_t>(c)] = res.error;
+							return;
+						}
+						droppedLocal += res.droppedFragmentCount;
+						if (res.affectedPrecursor) {
+							++affectedLocal;
+						}
+						outVec.push_back(std::move(res.row));
+					}
+					chunkDropped[static_cast<size_t>(c)] = droppedLocal;
+					chunkAffected[static_cast<size_t>(c)] = affectedLocal;
+				}));
 			}
-			fragLibReaderRows->push_back(result.row);
-		}
+			for (auto &f : futs) {
+				f.waitForFinished();
+			}
 
-		if (droppedFragmentCount > 0) {
-			qWarning() << qPrintable(S_GLOBAL_TIMER.elapsed())
-			           << "Dropped"
-			           << droppedFragmentCount
-			           << "fragments across"
-			           << affectedPrecursorCount
-			           << "precursors because fragment charge exceeded precursor charge while reading speclib";
+			// Release raw binary library arrays before appending to QList so peaks don't stack
+			std::vector<Entry>().swap(entries);
+			std::vector<std::string>().swap(precursors);
+
+			int droppedFragmentCount = 0;
+			int affectedPrecursorCount = 0;
+			for (int c = 0; c < numChunks; ++c) {
+				e = chunkErrs[static_cast<size_t>(c)]; ree;
+				droppedFragmentCount += chunkDropped[static_cast<size_t>(c)];
+				affectedPrecursorCount += chunkAffected[static_cast<size_t>(c)];
+				auto &outVec = chunkRows[static_cast<size_t>(c)];
+				for (FragLibReaderRow &row : outVec) {
+					fragLibReaderRows->push_back(std::move(row));
+				}
+				std::vector<FragLibReaderRow>().swap(outVec);
+			}
+
+			if (droppedFragmentCount > 0) {
+				qWarning() << qPrintable(S_GLOBAL_TIMER.elapsed())
+				           << "Dropped"
+				           << droppedFragmentCount
+				           << "fragments across"
+				           << affectedPrecursorCount
+				           << "precursors because fragment charge exceeded precursor charge while reading speclib";
+			}
 		}
 
 		ERR_RETURN

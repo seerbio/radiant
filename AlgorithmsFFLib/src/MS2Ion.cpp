@@ -8,6 +8,49 @@ Err MS2Ion::getIonLabelInfo(QPair<IonIndex, IonType> *ionInfo) const {
 
     ERR_INIT
 
+    // Zero-allocation fast path for standard b/y/a labels (e.g. "y7", "b12^2", "a3")
+    const int len = ionLabel.size();
+    if (len >= 2) {
+        const QChar *u = ionLabel.unicode();
+        const ushort c0 = u[0].unicode();
+        if (c0 == 'y' || c0 == 'b' || c0 == 'a') {
+            int idx = 0;
+            int k = 1;
+            while (k < len) {
+                const ushort d = u[k].unicode();
+                if (d < '0' || d > '9') {
+                    break;
+                }
+                idx = idx * 10 + static_cast<int>(d - '0');
+                ++k;
+            }
+            if (k > 1) {
+                if (k == len) {
+                    static const QString kY = QStringLiteral("y");
+                    static const QString kB = QStringLiteral("b");
+                    static const QString kA = QStringLiteral("a");
+                    *ionInfo = {idx, (c0 == 'y') ? kY : ((c0 == 'b') ? kB : kA)};
+                    ERR_RETURN
+                }
+                if (c0 != 'a' && k + 2 == len && u[k].unicode() == '^') {
+                    const ushort z = u[k + 1].unicode();
+                    if (z >= '1' && z <= '4') {
+                        static const QString kYChg[4] = {
+                            QStringLiteral("y^1"), QStringLiteral("y^2"),
+                            QStringLiteral("y^3"), QStringLiteral("y^4")
+                        };
+                        static const QString kBChg[4] = {
+                            QStringLiteral("b^1"), QStringLiteral("b^2"),
+                            QStringLiteral("b^3"), QStringLiteral("b^4")
+                        };
+                        *ionInfo = {idx, (c0 == 'y') ? kYChg[z - '1'] : kBChg[z - '1']};
+                        ERR_RETURN
+                    }
+                }
+            }
+        }
+    }
+
     const int expectedSplitSize = 2;
 
     IonIndex ionIndex;

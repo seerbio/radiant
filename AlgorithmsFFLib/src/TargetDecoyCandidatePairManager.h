@@ -66,6 +66,8 @@ public:
 
     Err getTargetDecoyCandidatePairPointers(QVector<TargetDecoyCandidatePair*> *targetDecoyCandidatePairsPntrs);
 
+    void clearParallel();
+
     /**
     * @brief Extracts peptide string with modifications and charge from a peptide sequence charge key.
     *
