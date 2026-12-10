@@ -48,6 +48,11 @@ public:
             QList<FragLibReaderRow> *fragLibReaderRows
             );
 
+    Err init(
+            const PythiaParameters &pythiaParameters,
+            QVector<FragLibReaderRow> *fragLibReaderRows
+            );
+
     /**
     * @brief Checks whether the TargetDecoyCandidatePairManager has been successfully initialized.
     *
@@ -85,6 +90,7 @@ public:
 private:
 
     Err buildTargetDecoyCandidatePairs(QList<FragLibReaderRow> *fragLibReaderRows);
+    Err buildTargetDecoyCandidatePairs(QVector<FragLibReaderRow> *fragLibReaderRows);
     Err filterDecoySequencesThatAreAlsoTargetSequences();
 
 private:

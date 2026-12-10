@@ -24,6 +24,11 @@ public:
         QList<FragLibReaderRow> *fragLibReaderRows
         );
 
+    static Err getFragLibReaerRows(
+        const QString &fragLibFilePath,
+        QVector<FragLibReaderRow> *fragLibReaderRows
+        );
+
 };
 
 

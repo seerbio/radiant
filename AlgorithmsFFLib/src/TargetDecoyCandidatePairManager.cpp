@@ -32,6 +32,23 @@ Err TargetDecoyCandidatePairManager::init(
     ERR_RETURN
 }
 
+Err TargetDecoyCandidatePairManager::init(
+        const PythiaParameters &pythiaParameters,
+        QVector<FragLibReaderRow> *fragLibReaderRows
+        ) {
+
+    ERR_INIT
+
+    e = ErrorUtils::isTrue(pythiaParameters.isValid()); ree;
+    e = ErrorUtils::isFalse(fragLibReaderRows->isEmpty()); ree;
+
+    m_pythiaParameters = pythiaParameters;
+
+    e = buildTargetDecoyCandidatePairs(fragLibReaderRows); ree;
+
+    ERR_RETURN
+}
+
 namespace {
 
     uint64_t hashPeptideUtf16(const QString &s) {
@@ -141,13 +158,38 @@ namespace {
 
         static const QMap<QChar, double> diannMutateAminoAcidToMass = AminoAcids::diannMutateAminoAcidToMass();
 
-        const PeptideString &peptideString = peptideStringWithMods.removeUniModChars();
+        QChar secondAA;
+        QChar penultimateAA;
+        QChar prev1;
+        QChar prev2;
+        int aaCount = 0;
+        bool unimodOn = false;
+        const QChar *u = peptideStringWithMods.unicode();
+        const int len = peptideStringWithMods.size();
+        for (int i = 0; i < len; ++i) {
+            const ushort ch = u[i].unicode();
+            if (ch == '(' || ch == '[') {
+                unimodOn = true;
+                continue;
+            }
+            if (ch == ')' || ch == ']') {
+                unimodOn = false;
+                continue;
+            }
+            if (unimodOn) {
+                continue;
+            }
+            if (aaCount == 1) {
+                secondAA = u[i];
+            }
+            prev2 = prev1;
+            prev1 = u[i];
+            ++aaCount;
+        }
+        penultimateAA = prev2;
 
-        const int firstIndexToMutate = 1;
-        const int secondIndexToMutate = peptideString.size() - 2;
-
-        const double nTermDeltaMass = diannMutateAminoAcidToMass.value(peptideString.at(firstIndexToMutate));
-        const double cTermDeltaMass = diannMutateAminoAcidToMass.value(peptideString.at(secondIndexToMutate));
+        const double nTermDeltaMass = diannMutateAminoAcidToMass.value(secondAA);
+        const double cTermDeltaMass = diannMutateAminoAcidToMass.value(penultimateAA);
 
         return nTermDeltaMass + cTermDeltaMass;
     }
@@ -160,12 +202,23 @@ namespace {
         ERR_INIT
 
         PeptideStringWithMods peptideStringWithMods;
-        int charge;
-        e = TargetDecoyCandidatePairManager::peptideStringWithModsFromPeptideSequenceChargeKey(
-                flrr.peptideSequenceChargeKey,
-                &peptideStringWithMods,
-                &charge
-        ); rree;
+        int charge = flrr.precursorCharge;
+        if (charge > 0) {
+            const int sepIdx = flrr.peptideSequenceChargeKey.indexOf(S_GLOBAL_SETTINGS.MODIFICATION_INTERNAL_SEP);
+            if (sepIdx > 0 && sepIdx + 1 < flrr.peptideSequenceChargeKey.size()) {
+                const int secondSep = flrr.peptideSequenceChargeKey.indexOf(S_GLOBAL_SETTINGS.MODIFICATION_INTERNAL_SEP, sepIdx + 1);
+                if (secondSep < 0) {
+                    peptideStringWithMods = PeptideStringWithMods(flrr.peptideSequenceChargeKey.left(sepIdx));
+                }
+            }
+        }
+        if (peptideStringWithMods.isEmpty()) {
+            e = TargetDecoyCandidatePairManager::peptideStringWithModsFromPeptideSequenceChargeKey(
+                    flrr.peptideSequenceChargeKey,
+                    &peptideStringWithMods,
+                    &charge
+            ); rree;
+        }
 
         const int peptideLength = peptideStringWithMods.sizeNoMods();
         if (peptideLength < pythiaParameters.peptideLengthMin
@@ -209,8 +262,17 @@ namespace {
 
         QVector<QString> noChargeIL(n);
         std::vector<uint64_t> keyHashes(static_cast<size_t>(n));
-        const int chunks = std::min(n, ParallelUtils::globalThreadPoolThreadCount());
+        const int chunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), n);
         const int chunkSize = (n + chunks - 1) / chunks;
+        constexpr int kBuckets = 64;
+        struct HashIdx {
+            uint64_t hash;
+            int idx;
+        };
+        std::vector<std::vector<std::vector<HashIdx>>> threadBuckets(
+            static_cast<size_t>(chunks),
+            std::vector<std::vector<HashIdx>>(kBuckets));
+
         QVector<QFuture<void>> futures;
         futures.reserve(chunks);
         for (int c = 0; c < chunks; ++c) {
@@ -219,7 +281,8 @@ namespace {
             if (start >= end) {
                 break;
             }
-            futures.push_back(QtConcurrent::run([targetDecoyCandidatePairs, &noChargeIL, &keyHashes, start, end]() {
+            futures.push_back(QtConcurrent::run([targetDecoyCandidatePairs, &noChargeIL, &keyHashes, &threadBuckets, c, start, end]() {
+                auto &localB = threadBuckets[static_cast<size_t>(c)];
                 for (int i = start; i < end; ++i) {
                     const TargetDecoyCandidatePair &tdcp = targetDecoyCandidatePairs->at(i);
                     QString seqIL = tdcp.peptideStringWithMods();
@@ -229,6 +292,7 @@ namespace {
                     h *= 1099511628211ULL;
                     keyHashes[static_cast<size_t>(i)] = h;
                     noChargeIL[i] = std::move(seqIL);
+                    localB[static_cast<size_t>((h >> 58) & 63ULL)].push_back(HashIdx{h, i});
                 }
             }));
         }
@@ -236,45 +300,72 @@ namespace {
             f.waitForFinished();
         }
 
-        size_t tableCap = 16;
-        while (tableCap < static_cast<size_t>(n) * 2) {
-            tableCap <<= 1;
-        }
-        const size_t mask = tableCap - 1;
+        std::vector<uint8_t> keep(static_cast<size_t>(n), 0);
         struct DedupSlot {
             uint64_t hash = 0;
             int idx = -1;
         };
-        std::vector<DedupSlot> table(tableCap);
+        const int activeChunks = static_cast<int>(futures.size());
+        QVector<QFuture<void>> bucketFuts;
+        bucketFuts.reserve(kBuckets);
+        for (int b = 0; b < kBuckets; ++b) {
+            bucketFuts.push_back(QtConcurrent::run([targetDecoyCandidatePairs, &noChargeIL, &threadBuckets, &keep, activeChunks, b]() {
+                size_t bTotal = 0;
+                for (int c = 0; c < activeChunks; ++c) {
+                    bTotal += threadBuckets[static_cast<size_t>(c)][static_cast<size_t>(b)].size();
+                }
+                if (bTotal == 0) {
+                    return;
+                }
+                size_t cap = 16;
+                while (cap < bTotal * 2) {
+                    cap <<= 1;
+                }
+                const size_t mask = cap - 1;
+                std::vector<DedupSlot> table(cap);
+                for (int c = 0; c < activeChunks; ++c) {
+                    const auto &vec = threadBuckets[static_cast<size_t>(c)][static_cast<size_t>(b)];
+                    for (const HashIdx &hi : vec) {
+                        const int i = hi.idx;
+                        const uint64_t h = hi.hash;
+                        const QString &seqIL = noChargeIL.at(i);
+                        const int chg = targetDecoyCandidatePairs->at(i).charge();
+
+                        size_t slot = static_cast<size_t>(h) & mask;
+                        bool dup = false;
+                        while (table[slot].idx >= 0) {
+                            if (table[slot].hash == h) {
+                                const int prev = table[slot].idx;
+                                if (targetDecoyCandidatePairs->at(prev).charge() == chg
+                                    && noChargeIL.at(prev) == seqIL) {
+                                    dup = true;
+                                    break;
+                                }
+                            }
+                            slot = (slot + 1) & mask;
+                        }
+                        if (!dup) {
+                            table[slot] = DedupSlot{h, i};
+                            keep[static_cast<size_t>(i)] = 1;
+                        }
+                    }
+                }
+            }));
+        }
+        for (auto &f : bucketFuts) {
+            f.waitForFinished();
+        }
+        std::vector<std::vector<std::vector<HashIdx>>>().swap(threadBuckets);
 
         int writeIdx = 0;
         for (int i = 0; i < n; ++i) {
-            const uint64_t h = keyHashes[static_cast<size_t>(i)];
-            const QString &seqIL = noChargeIL.at(i);
-            const int chg = targetDecoyCandidatePairs->at(i).charge();
-
-            size_t slot = static_cast<size_t>(h) & mask;
-            bool dup = false;
-            while (table[slot].idx >= 0) {
-                if (table[slot].hash == h) {
-                    const int prev = table[slot].idx;
-                    if (targetDecoyCandidatePairs->at(prev).charge() == chg
-                        && noChargeIL.at(prev) == seqIL) {
-                        dup = true;
-                        break;
-                    }
-                }
-                slot = (slot + 1) & mask;
-            }
-            if (dup) {
+            if (!keep[static_cast<size_t>(i)]) {
                 continue;
             }
-
             if (writeIdx != i) {
                 (*targetDecoyCandidatePairs)[writeIdx] = std::move((*targetDecoyCandidatePairs)[i]);
                 noChargeIL[writeIdx] = std::move(noChargeIL[i]);
             }
-            table[slot] = DedupSlot{h, writeIdx};
             ++writeIdx;
         }
         targetDecoyCandidatePairs->resize(writeIdx);
@@ -283,24 +374,28 @@ namespace {
     }
 
 }//namespace
-Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs(
-        QList<FragLibReaderRow> *fragLibReaderRows
+
+template <typename Container>
+static Err buildTargetDecoyCandidatePairsImpl(
+        Container *fragLibReaderRows,
+        const PythiaParameters &pythiaParameters,
+        QVector<TargetDecoyCandidatePair> *targetDecoyCandidatePairs
         ) {
 
     ERR_INIT
 
     e = ErrorUtils::isFalse(fragLibReaderRows->isEmpty()); ree;
-    e = ErrorUtils::isTrue(m_pythiaParameters.isValid()); ree;
+    e = ErrorUtils::isTrue(pythiaParameters.isValid()); ree;
 
     QElapsedTimer et;
     et.start();
 
     const int nRows = fragLibReaderRows->size();
-    m_targetDecoyCandidatePairs.clear();
+    targetDecoyCandidatePairs->clear();
 
     constexpr int parallelFragLibLoadMinRows = 20000;
     if (nRows >= parallelFragLibLoadMinRows) {
-        m_targetDecoyCandidatePairs.resize(nRows);
+        targetDecoyCandidatePairs->resize(nRows);
         const int numChunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), nRows);
         const int chunkSize = (nRows + numChunks - 1) / numChunks;
         std::vector<Err> chunkErrs(static_cast<size_t>(numChunks), eNoError);
@@ -317,7 +412,7 @@ Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs(
             futs.push_back(QtConcurrent::run([&, c, start, end]() {
                 for (int i = start; i < end; ++i) {
                     FragLibReaderRow &flrr = (*fragLibReaderRows)[i];
-                    auto res = targetDecoyCandidatePairsLoadLogic(flrr, m_pythiaParameters);
+                    auto res = targetDecoyCandidatePairsLoadLogic(flrr, pythiaParameters);
                     if (res.first == eValueError) {
                         valueErrCount.fetch_add(1, std::memory_order_relaxed);
                         continue;
@@ -336,7 +431,7 @@ Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs(
                         QString().swap(flrr.ionLabels);
                         QString().swap(flrr.proteinGroups);
                     }
-                    m_targetDecoyCandidatePairs[i] = std::move(res.second);
+                    (*targetDecoyCandidatePairs)[i] = std::move(res.second);
                 }
             }));
         }
@@ -351,12 +446,12 @@ Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs(
         }
     }
     else {
-        m_targetDecoyCandidatePairs.reserve(nRows);
+        targetDecoyCandidatePairs->reserve(nRows);
         for (int i = 0; i < nRows; ++i) {
             FragLibReaderRow &flrr = (*fragLibReaderRows)[i];
             QPair<Err, TargetDecoyCandidatePair> result = targetDecoyCandidatePairsLoadLogic(
                 flrr,
-                m_pythiaParameters
+                pythiaParameters
                 );
 
             if (result.first == eValueError) {
@@ -364,73 +459,103 @@ Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs(
             }
 
             e = result.first; ree;
-            m_targetDecoyCandidatePairs.push_back(std::move(result.second));
+            targetDecoyCandidatePairs->push_back(std::move(result.second));
         }
-        e = ErrorUtils::isEqual(fragLibReaderRows->size(), m_targetDecoyCandidatePairs.size()); ree;
-        for (int i = 0; i < m_targetDecoyCandidatePairs.size(); i++) {
+        e = ErrorUtils::isEqual(fragLibReaderRows->size(), targetDecoyCandidatePairs->size()); ree;
+        for (int i = 0; i < targetDecoyCandidatePairs->size(); i++) {
             FragLibReaderRow &flrr = (*fragLibReaderRows)[i];
-            m_targetDecoyCandidatePairs[i].setFragLibReaderRowPntr(&flrr);
+            (*targetDecoyCandidatePairs)[i].setFragLibReaderRowPntr(&flrr);
             QString().swap(flrr.peptideSequenceChargeKey);
-            if (!m_targetDecoyCandidatePairs[i].peptideStringWithMods().isEmpty()) {
+            if (!targetDecoyCandidatePairs->at(i).peptideStringWithMods().isEmpty()) {
                 tryPackFragLibReaderRow(&flrr);
             }
         }
     }
 
-    filterNullSequences(&m_targetDecoyCandidatePairs);
+    filterNullSequences(targetDecoyCandidatePairs);
     QVector<QString> survivingNoChargeIL;
-    filterLeucineIsoleucineIsomers(&m_targetDecoyCandidatePairs, &survivingNoChargeIL);
+    filterLeucineIsoleucineIsomers(targetDecoyCandidatePairs, &survivingNoChargeIL);
 
-    // Build flat open-addressed 64-bit hash table over surviving I->L target sequences
+    // Build 64-bucket parallel open-addressed 64-bit hash tables over surviving I->L target sequences
     {
         QElapsedTimer etDecoy;
         etDecoy.start();
-        const int nSurv = m_targetDecoyCandidatePairs.size();
+        const int nSurv = targetDecoyCandidatePairs->size();
         if (nSurv > 0) {
-            std::vector<uint64_t> survHashes(static_cast<size_t>(nSurv));
-            const int chunks = std::min(nSurv, ParallelUtils::globalThreadPoolThreadCount());
+            constexpr int kBuckets = 64;
+            struct SeqSlot {
+                uint64_t hash = 0;
+                int idx = -1;
+            };
+            const int chunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), nSurv);
             const int chunkSize = (nSurv + chunks - 1) / chunks;
+            struct HashIdx {
+                uint64_t hash;
+                int idx;
+            };
+            std::vector<std::vector<std::vector<HashIdx>>> threadBuckets(
+                static_cast<size_t>(chunks),
+                std::vector<std::vector<HashIdx>>(kBuckets));
+
             QVector<QFuture<void>> futs;
             futs.reserve(chunks);
             for (int c = 0; c < chunks; ++c) {
                 const int start = c * chunkSize;
                 const int end = std::min(nSurv, start + chunkSize);
                 if (start >= end) break;
-                futs.push_back(QtConcurrent::run([&survivingNoChargeIL, &survHashes, start, end]() {
+                futs.push_back(QtConcurrent::run([&survivingNoChargeIL, &threadBuckets, c, start, end]() {
+                    auto &localB = threadBuckets[static_cast<size_t>(c)];
                     for (int i = start; i < end; ++i) {
-                        survHashes[static_cast<size_t>(i)] = hashPeptideUtf16(survivingNoChargeIL.at(i));
+                        const uint64_t h = hashPeptideUtf16(survivingNoChargeIL.at(i));
+                        localB[static_cast<size_t>((h >> 58) & 63ULL)].push_back(HashIdx{h, i});
                     }
                 }));
             }
             for (auto &f : futs) f.waitForFinished();
 
-            size_t cap = 16;
-            while (cap < static_cast<size_t>(nSurv) * 2) {
-                cap <<= 1;
-            }
-            const size_t mask = cap - 1;
-            struct SeqSlot {
-                uint64_t hash = 0;
-                int idx = -1;
-            };
-            std::vector<SeqSlot> seqTable(cap);
-            for (int i = 0; i < nSurv; ++i) {
-                const uint64_t h = survHashes[static_cast<size_t>(i)];
-                const QString &s = survivingNoChargeIL.at(i);
-                size_t slot = static_cast<size_t>(h) & mask;
-                bool exists = false;
-                while (seqTable[slot].idx >= 0) {
-                    if (seqTable[slot].hash == h && survivingNoChargeIL.at(seqTable[slot].idx) == s) {
-                        exists = true;
-                        break;
+            const int activeChunks = static_cast<int>(futs.size());
+            std::vector<std::vector<SeqSlot>> bucketTables(kBuckets);
+            std::vector<size_t> bucketMasks(kBuckets, 0);
+            QVector<QFuture<void>> buildFuts;
+            buildFuts.reserve(kBuckets);
+            for (int b = 0; b < kBuckets; ++b) {
+                buildFuts.push_back(QtConcurrent::run([&survivingNoChargeIL, &threadBuckets, &bucketTables, &bucketMasks, activeChunks, b]() {
+                    size_t bTotal = 0;
+                    for (int c = 0; c < activeChunks; ++c) {
+                        bTotal += threadBuckets[static_cast<size_t>(c)][static_cast<size_t>(b)].size();
                     }
-                    slot = (slot + 1) & mask;
-                }
-                if (!exists) {
-                    seqTable[slot] = SeqSlot{h, i};
-                }
+                    if (bTotal == 0) {
+                        return;
+                    }
+                    size_t cap = 16;
+                    while (cap < bTotal * 2) {
+                        cap <<= 1;
+                    }
+                    const size_t mask = cap - 1;
+                    bucketMasks[static_cast<size_t>(b)] = mask;
+                    auto &tbl = bucketTables[static_cast<size_t>(b)];
+                    tbl.resize(cap);
+                    for (int c = 0; c < activeChunks; ++c) {
+                        for (const HashIdx &hi : threadBuckets[static_cast<size_t>(c)][static_cast<size_t>(b)]) {
+                            const QString &s = survivingNoChargeIL.at(hi.idx);
+                            size_t slot = static_cast<size_t>(hi.hash) & mask;
+                            bool exists = false;
+                            while (tbl[slot].idx >= 0) {
+                                if (tbl[slot].hash == hi.hash && survivingNoChargeIL.at(tbl[slot].idx) == s) {
+                                    exists = true;
+                                    break;
+                                }
+                                slot = (slot + 1) & mask;
+                            }
+                            if (!exists) {
+                                tbl[slot] = SeqSlot{hi.hash, hi.idx};
+                            }
+                        }
+                    }
+                }));
             }
-            std::vector<uint64_t>().swap(survHashes);
+            for (auto &f : buildFuts) f.waitForFinished();
+            std::vector<std::vector<std::vector<HashIdx>>>().swap(threadBuckets);
 
             std::atomic<int> modifiedTotal{0};
             QVector<QFuture<void>> mangleFuts;
@@ -439,16 +564,20 @@ Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs(
                 const int start = c * chunkSize;
                 const int end = std::min(nSurv, start + chunkSize);
                 if (start >= end) break;
-                mangleFuts.push_back(QtConcurrent::run([this, &seqTable, &survivingNoChargeIL, mask, &modifiedTotal, start, end]() {
+                mangleFuts.push_back(QtConcurrent::run([targetDecoyCandidatePairs, &bucketTables, &bucketMasks, &survivingNoChargeIL, &modifiedTotal, start, end]() {
                     int modLocal = 0;
                     for (int i = start; i < end; ++i) {
-                        TargetDecoyCandidatePair &tdcp = m_targetDecoyCandidatePairs[i];
+                        TargetDecoyCandidatePair &tdcp = (*targetDecoyCandidatePairs)[i];
                         PeptideString mut = AminoAcids::mutatePenultimatePeptideResidues(tdcp.peptideStringWithMods());
                         mut.replace(QLatin1Char('I'), QLatin1Char('L'));
                         const uint64_t h = hashPeptideUtf16(mut);
+                        const size_t b = static_cast<size_t>((h >> 58) & 63ULL);
+                        const auto &tbl = bucketTables[b];
+                        if (tbl.empty()) continue;
+                        const size_t mask = bucketMasks[b];
                         size_t slot = static_cast<size_t>(h) & mask;
-                        while (seqTable[slot].idx >= 0) {
-                            if (seqTable[slot].hash == h && survivingNoChargeIL.at(seqTable[slot].idx) == mut) {
+                        while (tbl[slot].idx >= 0) {
+                            if (tbl[slot].hash == h && survivingNoChargeIL.at(tbl[slot].idx) == mut) {
                                 tdcp.decoySharesSequenceWithOtherTarget(true);
                                 ++modLocal;
                                 break;
@@ -467,9 +596,21 @@ Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs(
         }
     }
 
-    qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << m_targetDecoyCandidatePairs.size() << "Candidates loaded in" << et.elapsed() << "mSec";
+    qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << targetDecoyCandidatePairs->size() << "Candidates loaded in" << et.elapsed() << "mSec";
 
     ERR_RETURN
+}
+
+Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs(
+        QList<FragLibReaderRow> *fragLibReaderRows
+        ) {
+    return buildTargetDecoyCandidatePairsImpl(fragLibReaderRows, m_pythiaParameters, &m_targetDecoyCandidatePairs);
+}
+
+Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs(
+        QVector<FragLibReaderRow> *fragLibReaderRows
+        ) {
+    return buildTargetDecoyCandidatePairsImpl(fragLibReaderRows, m_pythiaParameters, &m_targetDecoyCandidatePairs);
 }
 
 namespace {

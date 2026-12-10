@@ -80,7 +80,7 @@ PythiaDIAFFWorkflow::~PythiaDIAFFWorkflow() {
         }
         for (auto &f : futs) f.waitForFinished();
     }
-    m_fragLibReaderRows.clear();
+    QVector<FragLibReaderRow>().swap(m_fragLibReaderRows);
 }
 
 Err PythiaDIAFFWorkflow::init(

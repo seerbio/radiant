@@ -207,7 +207,7 @@ public:
 	template<class F>
 	Err read(
 		F &input,
-		QList<FragLibReaderRow> *fragLibReaderRows
+		QVector<FragLibReaderRow> *fragLibReaderRows
 		) {
 
 		ERR_INIT
@@ -253,26 +253,24 @@ public:
 			sharedProteinGroups[p] = QString::fromStdString(proteinIds[static_cast<size_t>(p)].names);
 		}
 
-		fragLibReaderRows->reserve(numEntries);
+		fragLibReaderRows->resize(numEntries);
 		if (numEntries > 0) {
 			const int numChunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), numEntries);
 			const int chunkSize = (numEntries + numChunks - 1) / numChunks;
 			std::vector<Err> chunkErrs(static_cast<size_t>(numChunks), eNoError);
 			std::vector<int> chunkDropped(static_cast<size_t>(numChunks), 0);
 			std::vector<int> chunkAffected(static_cast<size_t>(numChunks), 0);
-			std::vector<std::vector<FragLibReaderRow>> chunkRows(static_cast<size_t>(numChunks));
 
 			QVector<QFuture<void>> futs;
 			futs.reserve(numChunks);
+			FragLibReaderRow *dst = fragLibReaderRows->data();
 			for (int c = 0; c < numChunks; ++c) {
 				const int start = c * chunkSize;
 				const int end = std::min(numEntries, start + chunkSize);
 				if (start >= end) {
 					break;
 				}
-				futs.push_back(QtConcurrent::run([&, c, start, end]() {
-					auto &outVec = chunkRows[static_cast<size_t>(c)];
-					outVec.reserve(static_cast<size_t>(end - start));
+				futs.push_back(QtConcurrent::run([&, c, start, end, dst]() {
 					int droppedLocal = 0;
 					int affectedLocal = 0;
 					for (int idx = start; idx < end; ++idx) {
@@ -289,7 +287,7 @@ public:
 						if (res.affectedPrecursor) {
 							++affectedLocal;
 						}
-						outVec.push_back(std::move(res.row));
+						dst[idx] = std::move(res.row);
 					}
 					chunkDropped[static_cast<size_t>(c)] = droppedLocal;
 					chunkAffected[static_cast<size_t>(c)] = affectedLocal;
@@ -299,7 +297,6 @@ public:
 				f.waitForFinished();
 			}
 
-			// Release raw binary library arrays before appending to QList so peaks don't stack
 			std::vector<Entry>().swap(entries);
 			std::vector<std::string>().swap(precursors);
 
@@ -309,11 +306,6 @@ public:
 				e = chunkErrs[static_cast<size_t>(c)]; ree;
 				droppedFragmentCount += chunkDropped[static_cast<size_t>(c)];
 				affectedPrecursorCount += chunkAffected[static_cast<size_t>(c)];
-				auto &outVec = chunkRows[static_cast<size_t>(c)];
-				for (FragLibReaderRow &row : outVec) {
-					fragLibReaderRows->push_back(std::move(row));
-				}
-				std::vector<FragLibReaderRow>().swap(outVec);
 			}
 
 			if (droppedFragmentCount > 0) {
@@ -326,6 +318,22 @@ public:
 			}
 		}
 
+		ERR_RETURN
+	}
+
+	template<class F>
+	Err read(
+		F &input,
+		QList<FragLibReaderRow> *fragLibReaderRows
+		) {
+		ERR_INIT
+		QVector<FragLibReaderRow> rowsVec;
+		e = read(input, &rowsVec); ree;
+		fragLibReaderRows->clear();
+		fragLibReaderRows->reserve(rowsVec.size());
+		for (FragLibReaderRow &row : rowsVec) {
+			fragLibReaderRows->push_back(std::move(row));
+		}
 		ERR_RETURN
 	}
 };

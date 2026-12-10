@@ -30,6 +30,12 @@ public:
             QList<FragLibReaderRow> *fragLibReaderRows
     );
 
+    static Err getFragLibReaderRows(
+            const QString &fragLibFilePath,
+            bool useAlternativeDecoys,
+            QVector<FragLibReaderRow> *fragLibReaderRows
+    );
+
 };
 
 
