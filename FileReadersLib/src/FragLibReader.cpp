@@ -10,7 +10,12 @@
 
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QtConcurrent/QtConcurrent>
 #include <algorithm>
+#include <cstdint>
+#include <vector>
+
+#include "ParallelUtils.h"
 
 namespace {
 
@@ -29,14 +34,52 @@ namespace {
     }
 
     void filterInvalidSequenceEntries(QList<FragLibReaderRow> *fragLibReaderRows) {
-        const auto terminator = std::remove_if(
-            fragLibReaderRows->begin(),
-            fragLibReaderRows->end(),
-            [](const FragLibReaderRow &fragLibReaderRow) {
-                return !hasValidSequence(fragLibReaderRow);
+        const int n = fragLibReaderRows->size();
+        if (n < 4096) {
+            const auto terminator = std::remove_if(
+                fragLibReaderRows->begin(),
+                fragLibReaderRows->end(),
+                [](const FragLibReaderRow &fragLibReaderRow) {
+                    return !hasValidSequence(fragLibReaderRow);
+                }
+                );
+            fragLibReaderRows->erase(terminator, fragLibReaderRows->end());
+            return;
+        }
+
+        std::vector<uint8_t> keep(static_cast<std::size_t>(n), 1);
+        const int chunks = std::min(n, ParallelUtils::globalThreadPoolThreadCount());
+        const int chunkSize = (n + chunks - 1) / chunks;
+        QVector<QFuture<void>> futures;
+        futures.reserve(chunks);
+        for (int c = 0; c < chunks; ++c) {
+            const int start = c * chunkSize;
+            const int end = std::min(n, start + chunkSize);
+            if (start >= end) {
+                break;
             }
-            );
-        fragLibReaderRows->erase(terminator, fragLibReaderRows->end());
+            futures.push_back(QtConcurrent::run([fragLibReaderRows, &keep, start, end]() {
+                for (int i = start; i < end; ++i) {
+                    keep[static_cast<std::size_t>(i)] = hasValidSequence(fragLibReaderRows->at(i)) ? 1 : 0;
+                }
+            }));
+        }
+        for (auto &f : futures) {
+            f.waitForFinished();
+        }
+
+        int writeIdx = 0;
+        for (int i = 0; i < n; ++i) {
+            if (keep[static_cast<std::size_t>(i)]) {
+                if (writeIdx != i) {
+                    (*fragLibReaderRows)[writeIdx] = std::move((*fragLibReaderRows)[i]);
+                }
+                ++writeIdx;
+            }
+        }
+        if (writeIdx < n) {
+            fragLibReaderRows->erase(fragLibReaderRows->begin() + writeIdx, fragLibReaderRows->end());
+        }
     }
 
 }
