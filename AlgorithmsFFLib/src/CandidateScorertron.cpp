@@ -3104,7 +3104,8 @@ namespace {
         FrameIndex frameIndexMax
         ) {
 
-        Eigen::VectorX<float> vec(frameIndexMax + 1);
+        const int len = std::max(0, static_cast<int>(frameIndexMax - frameIndexMin + 1));
+        Eigen::VectorX<float> vec(len);
         vec.setZero();
 
         for (const auto &[mz, intensity, scanNumber, ionMobilityIndex] : xicPoints) {
@@ -3112,7 +3113,7 @@ namespace {
             if (!(frameIndexMin <= scanNumber && scanNumber <= frameIndexMax)) {
                 continue;
             }
-            vec.coeffRef(scanNumber) += intensity;
+            vec.coeffRef(scanNumber - frameIndexMin) += intensity;
         }
 
         return vec;
@@ -3165,7 +3166,7 @@ namespace {
             xicPoints,
             frameIndexMin,
             frameIndexMax
-            ).segment(frameIndexMin, frameIndexMax - frameIndexMin + 1).eval();
+            );
 
         if (alignByScanTime) {
             e = ErrorUtils::isEqual(anchorTimes.size(), static_cast<int>(anchorColumn.size())); ree;
