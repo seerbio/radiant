@@ -16,8 +16,8 @@ internal static class Program
     private const uint ProtocolVersion = 4;
     private const uint UnknownSpectrumCount = uint.MaxValue;
     private const int MaxPointsPerScan = 10_000_000;
-    private const int ReaderWorkerLimit = 4;
-    private const int MaxScansPerChunk = 64;
+    private const int MaxReaderWorkers = 16;
+    private const int MaxScansPerChunk = 256;
     private const int MaxBytesPerChunk = 4 * 1024 * 1024;
     private static readonly byte[] Magic = Encoding.ASCII.GetBytes("RDRRAW01");
     private static readonly byte[] Footer = Encoding.ASCII.GetBytes("RAWDONE1");
@@ -105,7 +105,13 @@ internal static class Program
             throw new IOException("The RAW file has an invalid native scan range.");
 
         long nativeSpectrumCount = lastSpectrum - firstSpectrum + 1;
-        int workerCount = (int)Math.Min(ReaderWorkerLimit, nativeSpectrumCount);
+        int requestedWorkers = Math.Min(MaxReaderWorkers, Math.Max(1, Environment.ProcessorCount));
+        string? envThreads = Environment.GetEnvironmentVariable("RADIANT_THERMO_RAW_READER_THREADS");
+        if (!string.IsNullOrWhiteSpace(envThreads) && int.TryParse(envThreads, out int parsedThreads) && parsedThreads > 0)
+        {
+            requestedWorkers = Math.Min(MaxReaderWorkers, parsedThreads);
+        }
+        int workerCount = (int)Math.Min(requestedWorkers, nativeSpectrumCount);
         var ranges = new ScanRange[workerCount];
         for (int worker = 0; worker < workerCount; ++worker)
         {
@@ -218,10 +224,9 @@ internal static class Program
                     IReaction? reaction = SpectrumWriter.GetReaction(scanEvent, nativeNumber);
                     if (reaction == null)
                         throw new IOException($"MS2 scan {nativeNumber} has no activation reaction.");
-                    var trailer = new ScanTrailer(raw.GetTrailerExtraInformation(nativeNumber));
                     double? width = reaction.IsolationWidth >= 0
                         ? reaction.IsolationWidth
-                        : trailer.AsDouble("MS2 Isolation Width:");
+                        : new ScanTrailer(raw.GetTrailerExtraInformation(nativeNumber)).AsDouble("MS2 Isolation Width:");
                     precursor = (float)reaction.PrecursorMass;
                     if (width.HasValue && width.Value >= 0)
                     {

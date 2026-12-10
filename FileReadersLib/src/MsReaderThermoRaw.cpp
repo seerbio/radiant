@@ -1,10 +1,12 @@
 #include "MsReaderThermoRaw.h"
+#include "ParallelUtils.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QStandardPaths>
 #include <QVector>
 #include <QtEndian>
@@ -34,7 +36,7 @@ constexpr quint32 unknownSpectrumCount = std::numeric_limits<quint32>::max();
 constexpr quint32 metadataByteCount = 36;
 constexpr quint32 pointByteCount = 8;
 constexpr quint32 maxPointsPerScan = 10'000'000;
-constexpr quint32 maxScansPerBatch = 64;
+constexpr quint32 maxScansPerBatch = 256;
 constexpr quint32 maxBytesPerBatch = 4 * 1024 * 1024;
 constexpr int thermoRawReaderTimeoutMs = 30'000;
 
@@ -525,9 +527,15 @@ private:
 void produceThermoRawFrames(
         const ReaderInvocation &invocation,
         const QString &filePath,
+        int readerThreads,
         ThermoRawFrameQueue *queue) {
     QProcess process;
     process.setProcessChannelMode(QProcess::SeparateChannels);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(
+        QStringLiteral("RADIANT_THERMO_RAW_READER_THREADS"),
+        QString::number(std::max(1, std::min(16, readerThreads))));
+    process.setProcessEnvironment(env);
     QStringList arguments = invocation.arguments;
     arguments.append(filePath);
     BinaryProcessReader reader(process, thermoRawReaderTimeoutMs);
@@ -683,12 +691,15 @@ Err MsReaderThermoRaw::openFile(const QString &filePath) {
         return eFileError;
     }
 
-    ThermoRawFrameQueue frameQueue(8);
+    const int configuredThreads = std::max(1, ParallelUtils::globalThreadPoolThreadCount());
+    const int readerThreads = std::min(16, configuredThreads);
+
+    ThermoRawFrameQueue frameQueue(16);
     std::thread producer;
     try {
         producer = std::thread(
-            [&frameQueue, &invocation, inputPath = inputInfo.absoluteFilePath()]() {
-                produceThermoRawFrames(invocation, inputPath, &frameQueue);
+            [&frameQueue, &invocation, inputPath = inputInfo.absoluteFilePath(), readerThreads]() {
+                produceThermoRawFrames(invocation, inputPath, readerThreads, &frameQueue);
             }
             );
     }
@@ -719,11 +730,7 @@ Err MsReaderThermoRaw::openFile(const QString &filePath) {
     quint32 submittedSpectrumCount = 0;
     bool nativeKeyedScanNumbers = false;
     bool scanNumberModeKnown = false;
-    const unsigned int hardwareThreads = std::thread::hardware_concurrency();
-    const size_t workerCount = std::max<size_t>(
-        1,
-        std::min<size_t>(4, hardwareThreads == 0 ? 1 : hardwareThreads)
-        );
+    const size_t workerCount = static_cast<size_t>(readerThreads);
     std::unique_ptr<ThermoRawFrameParserPool> parserPool;
     try {
         parserPool = std::make_unique<ThermoRawFrameParserPool>(workerCount);
