@@ -425,11 +425,6 @@ namespace {
             const char *linePtr = chunk.data + s;
             const size_t lineLen = ePos - s;
 
-            if (collectingWrappedBinaryPayload && chunk.data[s] != '<') {
-                wrappedBinaryPayload.append(linePtr, static_cast<int>(lineLen));
-                continue;
-            }
-
             // Zero-copy fast path for <binary>...</binary> (~96% of mzML bytes)
             if (lineLen >= 17
                 && std::memcmp(linePtr, "<binary>", 8) == 0
