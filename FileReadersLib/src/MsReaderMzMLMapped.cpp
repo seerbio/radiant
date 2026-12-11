@@ -423,6 +423,50 @@ namespace {
         ERR_RETURN
     }
 
+    bool decodeBase64Into(const char *src, size_t len, QByteArray *out) {
+        static const int8_t kDec[256] = {
+            -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+            -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+            -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,-1,63,
+            52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-2,-1,-1,
+            -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,
+            15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,-1,
+            -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,
+            41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1,
+            -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+            -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+            -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+            -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+            -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+            -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+            -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+            -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1
+        };
+        const size_t maxOut = (len / 4 + 1) * 3;
+        if (static_cast<size_t>(out->capacity()) < maxOut) {
+            out->reserve(static_cast<int>(maxOut));
+        }
+        out->resize(static_cast<int>(maxOut));
+        unsigned char *dst = reinterpret_cast<unsigned char *>(out->data());
+        size_t outPos = 0;
+        uint32_t buf = 0;
+        int nbits = 0;
+        for (size_t i = 0; i < len; ++i) {
+            const int8_t d = kDec[static_cast<unsigned char>(src[i])];
+            if (d < 0) {
+                continue;
+            }
+            buf = (buf << 6) | static_cast<uint32_t>(d);
+            nbits += 6;
+            if (nbits >= 8) {
+                nbits -= 8;
+                dst[outPos++] = static_cast<unsigned char>((buf >> nbits) & 0xFFu);
+            }
+        }
+        out->resize(static_cast<int>(outPos));
+        return true;
+    }
+
     QPair<Err, QVector<QPair<MsScanInfo, ScanPoints>>> processChunk(const FileChunk& chunk) {
 
         ERR_INIT
@@ -444,6 +488,8 @@ namespace {
         bool intensityIsFloat = false;
 
         ReusableInflater inflater;
+        QByteArray b64DecodedBuf;
+        b64DecodedBuf.reserve(65536);
         QByteArray binaryDataOut;
         binaryDataOut.reserve(65536);
 
@@ -487,7 +533,7 @@ namespace {
         const size_t safeStart = ((chunk.start + pageSize - 1) / pageSize) * pageSize;
         const size_t safeEnd = (chunk.end / pageSize) * pageSize;
         size_t evictedUpTo = safeStart;
-        constexpr size_t kEvictStride = 8ULL * 1024ULL * 1024ULL;
+        constexpr size_t kEvictStride = 64ULL * 1024ULL * 1024ULL;
         auto evictInteriorUpTo = [&](size_t pos) {
             const size_t alignedPos = std::min(safeEnd, (pos / pageSize) * pageSize);
             if (alignedPos > evictedUpTo) {
@@ -534,11 +580,8 @@ namespace {
             if (lineLen >= 17
                 && std::memcmp(linePtr, "<binary>", 8) == 0
                 && std::memcmp(linePtr + lineLen - 9, "</binary>", 9) == 0) {
-                const QByteArray rawB64 = QByteArray::fromRawData(
-                    linePtr + 8,
-                    static_cast<int>(lineLen - 17));
-                const QByteArray binaryData = QByteArray::fromBase64(rawB64);
-                decodeBinaryPayload(binaryData);
+                decodeBase64Into(linePtr + 8, lineLen - 17, &b64DecodedBuf);
+                decodeBinaryPayload(b64DecodedBuf);
                 continue;
             }
 
