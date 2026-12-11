@@ -29,6 +29,7 @@ private Q_SLOTS:
     static void getFragLibReaderRowsApdAliasTest();
     static void getFragLibReaderRowsNoDecoyColumnTest();
     static void getFragLibReaderRowsFiltersInvalidSequencesTest();
+    static void getFragLibReaderRowsRejectsEmptyAndNonAsciiModifiedSequencesTest();
     static void getFragLibReaderRowsDropsFragmentsWithChargeAbovePrecursorChargeTest();
 
     static void compareTest();
@@ -235,6 +236,27 @@ void FragLibTsvReaderTests::getFragLibReaderRowsFiltersInvalidSequencesTest() {
     QCOMPARE(fragLibReaderRows.size(), 1);
     QCOMPARE(fragLibReaderRows.front().peptideSequenceChargeKey, QString("ACDE|2"));
     QCOMPARE(static_cast<int>(fragLibReaderRows.front().iM), 1);
+}
+
+void FragLibTsvReaderTests::getFragLibReaderRowsRejectsEmptyAndNonAsciiModifiedSequencesTest() {
+    ERR_INIT
+
+    const QString testFile = QDir(qApp->applicationDirPath()).filePath("FragLibTsvReaderTests.modified_sequence_validation.tsv");
+    QFile file(testFile);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text));
+
+    QTextStream out(&file);
+    out << "PrecursorMz\tProductMz\tTr_recalibrated\tIonMobility\tLibraryIntensity\tdecoy\tModifiedPeptide\tPrecursorCharge\tFragmentType\tFragmentCharge\tFragmentSeriesNumber\n";
+    out << "500.0\t100.0\t10.0\t1.0\t1000.0\t0\t\t2\tb\t1\t1\n";
+    out << "600.0\t110.0\t20.0\t1.1\t900.0\t0\tACD[Δmass]E\t2\tb\t1\t1\n";
+    file.close();
+
+    QList<FragLibReaderRow> fragLibReaderRows;
+    e = FragLibReader::getFragLibReaderRows(testFile, false, &fragLibReaderRows);
+    QCOMPARE(e, eNoError);
+    QCOMPARE(fragLibReaderRows.size(), 0);
+
+    QFile::remove(testFile);
 }
 
 void FragLibTsvReaderTests::getFragLibReaderRowsDropsFragmentsWithChargeAbovePrecursorChargeTest() {

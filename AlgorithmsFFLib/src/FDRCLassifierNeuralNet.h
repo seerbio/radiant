@@ -14,6 +14,8 @@
 #include "ParquetReader.h"
 #include "PeptideStringWithMods.h"
 
+#include <cstdint>
+#include <vector>
 
 using namespace Error;
 
@@ -161,10 +163,27 @@ public:
             int verbosity
             ) const;
 
+    QPair<Err, CandidateClassifier *> trainSingleNeuralNetFlat(
+            const std::vector<float> &xFlat,
+            const std::vector<float> &yFlat,
+            int64_t numRows,
+            int inputSize,
+            int seed,
+            int bag,
+            int verbosity
+            ) const;
+
     Err appendCandidateClassifier(CandidateClassifier *candidateClassifier);
 
     Err predictBaggedClassifiers(
             const QVector<QVector<float>> &allDataVecs,
+            QVector<float> *meanPredictions
+            );
+
+    Err predictBaggedClassifiersFlat(
+            const std::vector<float> &xFlat,
+            int64_t numRows,
+            int inputSize,
             QVector<float> *meanPredictions
             );
 

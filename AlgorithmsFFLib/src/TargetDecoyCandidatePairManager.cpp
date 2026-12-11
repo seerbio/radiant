@@ -32,6 +32,23 @@ Err TargetDecoyCandidatePairManager::init(
     ERR_RETURN
 }
 
+Err TargetDecoyCandidatePairManager::init(
+        const PythiaParameters &pythiaParameters,
+        QVector<FragLibReaderRow> *fragLibReaderRows
+        ) {
+
+    ERR_INIT
+
+    e = ErrorUtils::isTrue(pythiaParameters.isValid()); ree;
+    e = ErrorUtils::isFalse(fragLibReaderRows->isEmpty()); ree;
+
+    m_pythiaParameters = pythiaParameters;
+
+    e = buildTargetDecoyCandidatePairs(fragLibReaderRows); ree;
+
+    ERR_RETURN
+}
+
 namespace {
 
     float calculateDecoyMassDelta(const PeptideStringWithMods &peptideStringWithMods) {
@@ -95,32 +112,57 @@ namespace {
 
     void filterLeucineIsoleucineIsomers(QVector<TargetDecoyCandidatePair> *targetDecoyCandidatePairs) {
 
-        QVector<TargetDecoyCandidatePair> targetDecoyCandidatePairsFiltered;
-
-        QHash<QString, bool> isomers;
-        for (int i = 0; i < targetDecoyCandidatePairs->size(); ++i) {
-
-            const TargetDecoyCandidatePair &tdcp = targetDecoyCandidatePairs->at(i);
-
-            QString peptideStringWithModsIsomer = tdcp.peptideStringWithMods();
-            peptideStringWithModsIsomer = peptideStringWithModsIsomer.replace('I', 'L');
-            peptideStringWithModsIsomer += QString::number(tdcp.charge());
-
-            if (isomers.value(peptideStringWithModsIsomer)) {
-                continue;
-            }
-
-            targetDecoyCandidatePairsFiltered.push_back(tdcp);
-            isomers.insert(peptideStringWithModsIsomer, true);
+        const int n = targetDecoyCandidatePairs->size();
+        if (n <= 1) {
+            return;
         }
 
-        *targetDecoyCandidatePairs = targetDecoyCandidatePairsFiltered;
+        QVector<QString> isomerKeys(n);
+        const int chunks = std::min(n, ParallelUtils::globalThreadPoolThreadCount());
+        const int chunkSize = (n + chunks - 1) / chunks;
+        QVector<QFuture<void>> futures;
+        futures.reserve(chunks);
+        for (int c = 0; c < chunks; ++c) {
+            const int start = c * chunkSize;
+            const int end = std::min(n, start + chunkSize);
+            if (start >= end) {
+                break;
+            }
+            futures.push_back(QtConcurrent::run([targetDecoyCandidatePairs, &isomerKeys, start, end]() {
+                for (int i = start; i < end; ++i) {
+                    const TargetDecoyCandidatePair &tdcp = targetDecoyCandidatePairs->at(i);
+                    QString key = tdcp.peptideStringWithMods();
+                    key.replace(QLatin1Char('I'), QLatin1Char('L'));
+                    key.append(QString::number(tdcp.charge()));
+                    isomerKeys[i] = std::move(key);
+                }
+            }));
+        }
+        for (auto &f : futures) {
+            f.waitForFinished();
+        }
 
+        QSet<QString> isomers;
+        isomers.reserve(n);
+        int writeIdx = 0;
+        for (int i = 0; i < n; ++i) {
+            const QString &key = isomerKeys.at(i);
+            if (isomers.contains(key)) {
+                continue;
+            }
+            isomers.insert(key);
+            if (writeIdx != i) {
+                (*targetDecoyCandidatePairs)[writeIdx] = std::move((*targetDecoyCandidatePairs)[i]);
+            }
+            ++writeIdx;
+        }
+        targetDecoyCandidatePairs->resize(writeIdx);
     }
 
 }//namespace
+template <typename Container>
 Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs(
-        QList<FragLibReaderRow> *fragLibReaderRows
+        Container *fragLibReaderRows
         ) {
 
     ERR_INIT
@@ -178,6 +220,8 @@ Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs(
     e = ErrorUtils::isEqual(fragLibReaderRows->size(), m_targetDecoyCandidatePairs.size()); ree;
     for (int i = 0; i < m_targetDecoyCandidatePairs.size(); i++) {
         m_targetDecoyCandidatePairs[i].setFragLibReaderRowPntr(&(*fragLibReaderRows)[i]);
+        (*fragLibReaderRows)[i].peptideSequenceChargeKey.clear();
+        (*fragLibReaderRows)[i].peptideSequenceChargeKey.squeeze();
     }
 
     filterNullSequences(&m_targetDecoyCandidatePairs);
@@ -189,6 +233,13 @@ Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs(
 
     ERR_RETURN
 }
+
+template Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs<QList<FragLibReaderRow>>(
+    QList<FragLibReaderRow> *fragLibReaderRows
+    );
+template Err TargetDecoyCandidatePairManager::buildTargetDecoyCandidatePairs<QVector<FragLibReaderRow>>(
+    QVector<FragLibReaderRow> *fragLibReaderRows
+    );
 
 namespace {
 
@@ -222,6 +273,7 @@ Err TargetDecoyCandidatePairManager::filterDecoySequencesThatAreAlsoTargetSequen
     et.start();
 
     QHash<PeptideString, bool> peptideStringIsoleucineReplaceVsIsAlsoDecoy;
+    peptideStringIsoleucineReplaceVsIsAlsoDecoy.reserve(m_targetDecoyCandidatePairs.size());
     for (TargetDecoyCandidatePair &tdcp : m_targetDecoyCandidatePairs) {
         peptideStringIsoleucineReplaceVsIsAlsoDecoy.insert(tdcp.peptideStringWithMods().replace('I', 'L'), false);
     }

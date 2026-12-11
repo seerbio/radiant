@@ -62,15 +62,23 @@ namespace {
     QMap<QString, QVector<QVariant>> splitLogic(const QVector<QSharedPointer<ParquetReaderInputBase>> &pribs) {
 
         QMap<QString, QVector<QVariant>> mapsAsColumns;
+        if (pribs.isEmpty()) {
+            return mapsAsColumns;
+        }
 
-        for (const QSharedPointer<ParquetReaderInputBase> &prib : pribs) {
-            const QMap<QString, QVariant> &map = prib->map();
-            for (auto it = map.begin(); it != map.end(); it++) {
+        const int rowCount = pribs.size();
+        const QMap<QString, QVariant> firstMap = pribs.first()->map();
+        for (auto it = firstMap.constBegin(); it != firstMap.constEnd(); ++it) {
+            QVector<QVariant> col;
+            col.reserve(rowCount);
+            col.push_back(it.value());
+            mapsAsColumns.insert(it.key(), std::move(col));
+        }
 
-                const QString &columnName = it.key();
-                const QVariant &value = it.value();
-
-                mapsAsColumns[columnName].push_back(value);
+        for (int r = 1; r < rowCount; ++r) {
+            const QMap<QString, QVariant> map = pribs.at(r)->map();
+            for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
+                mapsAsColumns[it.key()].push_back(it.value());
             }
         }
 
@@ -84,8 +92,7 @@ namespace {
         QMap<QString, QVector<QVariant>> mapsAsColumns;
 
         QVector<QVector<QSharedPointer<ParquetReaderInputBase>>> rowsToWriteTranched;
-        // Retain the existing eight-way target ceiling for column conversion.
-        const int chunkCount = std::min(8, ParallelUtils::globalThreadPoolThreadCount());
+        const int chunkCount = std::min(rowsToWrite.size(), ParallelUtils::globalThreadPoolThreadCount());
         ParallelUtils::trancheVectorForParallelizationInOrder(rowsToWrite, chunkCount, 0, &rowsToWriteTranched);
 
         QFuture<QMap<QString, QVector<QVariant>>> futures = QtConcurrent::mapped(
@@ -94,9 +101,14 @@ namespace {
             );
         futures.waitForFinished();
 
+        const int totalRows = rowsToWrite.size();
         for (const QMap<QString, QVector<QVariant>> &res : futures) {
-            for (auto it = res.begin(); it != res.end(); ++it) {
-                mapsAsColumns[it.key()].append(it.value());
+            for (auto it = res.constBegin(); it != res.constEnd(); ++it) {
+                QVector<QVariant> &dest = mapsAsColumns[it.key()];
+                if (dest.isEmpty()) {
+                    dest.reserve(totalRows);
+                }
+                dest.append(it.value());
             }
         }
         
@@ -112,6 +124,7 @@ namespace {
         arrow::Status st;
 
         ArrowBuilderType arraybuilder;
+        ARROW_RETURN_NOT_OK(arraybuilder.Reserve(static_cast<int64_t>(vec.size())));
         ARROW_RETURN_NOT_OK(arraybuilder.AppendValues(&(vec[0]), vec.size()));
         ARROW_ASSIGN_OR_RAISE(*output, arraybuilder.Finish());
 
@@ -126,6 +139,7 @@ namespace {
         arrow::Status st;
 
         ArrowBuilderType stringOrBinaryArraybuilder;
+        ARROW_RETURN_NOT_OK(stringOrBinaryArraybuilder.Reserve(static_cast<int64_t>(vec.size())));
         ARROW_RETURN_NOT_OK(stringOrBinaryArraybuilder.AppendValues(vec));
         ARROW_ASSIGN_OR_RAISE(*output, stringOrBinaryArraybuilder.Finish());
 
@@ -140,21 +154,23 @@ namespace {
         arrow::Status st;
 
         const QVariant &vecFirst = vec.first();
+        const QString typeName = QString::fromLatin1(vecFirst.typeName());
+        const bool isBool = (typeName == QStringLiteral("bool"));
+        const bool isInt = (typeName == QStringLiteral("int"));
+        const bool isByteArray = (typeName == QStringLiteral("QByteArray"));
 
-        if (
-            vecFirst.typeName() == QStringLiteral("int") ||
-            vecFirst.typeName() == QStringLiteral("bool")
-            ) {
+        if (isInt || isBool) {
 
             std::vector<std::int64_t> stdVec;
-            for (const QVariant &var : vec) {
-
-                if (vecFirst.typeName() == QStringLiteral("bool")) {
-                    stdVec.push_back(static_cast<int>(var.toBool()));
-                    continue;
+            stdVec.reserve(static_cast<std::size_t>(vec.size()));
+            if (isBool) {
+                for (const QVariant &var : vec) {
+                    stdVec.push_back(static_cast<std::int64_t>(var.toBool()));
                 }
-
-                stdVec.push_back(var.toInt());
+            } else {
+                for (const QVariant &var : vec) {
+                    stdVec.push_back(var.toInt());
+                }
             }
 
             st = buildParquetDataArray<arrow::Int64Builder>(stdVec, arrowArr);
@@ -164,9 +180,10 @@ namespace {
             }
         }
 
-        else if (vecFirst.typeName() == QStringLiteral("float")) {
+        else if (typeName == QStringLiteral("float")) {
 
             std::vector<float> stdVec;
+            stdVec.reserve(static_cast<std::size_t>(vec.size()));
             for (const QVariant &var : vec) {
                 stdVec.push_back(var.toFloat());
             }
@@ -178,9 +195,10 @@ namespace {
             }
         }
 
-        else if (vecFirst.typeName() == QStringLiteral("double")) {
+        else if (typeName == QStringLiteral("double")) {
 
             std::vector<double> stdVec;
+            stdVec.reserve(static_cast<std::size_t>(vec.size()));
             for (const QVariant &var : vec) {
                 stdVec.push_back(var.toDouble());
             }
@@ -193,29 +211,24 @@ namespace {
         }
 
         else if (
-                vecFirst.typeName() == QStringLiteral("QChar") ||
-                vecFirst.typeName() == QStringLiteral("QString") ||
-                vecFirst.typeName() == QStringLiteral("QByteArray")
+                typeName == QStringLiteral("QChar") ||
+                typeName == QStringLiteral("QString") ||
+                isByteArray
                 ) {
 
             std::vector<std::string> stdVec;
-            for (const QVariant &var : vec) {
-
-                if (vecFirst.typeName() == QStringLiteral("QByteArray")) {
-                    const std::string arrStr = var.toByteArray().toStdString();
-                    stdVec.push_back(arrStr);
-                    continue;
+            stdVec.reserve(static_cast<std::size_t>(vec.size()));
+            if (isByteArray) {
+                for (const QVariant &var : vec) {
+                    const QByteArray ba = var.toByteArray();
+                    stdVec.emplace_back(ba.constData(), static_cast<std::size_t>(ba.size()));
                 }
-
-                const std::string arrStr = var.toString().toStdString();
-                stdVec.push_back(arrStr);
-            }
-
-            if (vecFirst.typeName() == QStringLiteral("QByteArray")) {
-
                 st = buildParquetDataArrayFromString<arrow::LargeBinaryBuilder>(stdVec, arrowArr);
-            }
-            else {
+            } else {
+                for (const QVariant &var : vec) {
+                    const QByteArray utf8 = var.toString().toUtf8();
+                    stdVec.emplace_back(utf8.constData(), static_cast<std::size_t>(utf8.size()));
+                }
                 st = buildParquetDataArrayFromString<arrow::StringBuilder>(stdVec, arrowArr);
             }
             if (!st.ok()){
@@ -239,24 +252,36 @@ namespace {
 
         arrow::Status st;
 
-        std::vector<std::shared_ptr<arrow::Array>> columns;
+        QVector<const QVector<QVariant>*> columnPtrs;
+        columnPtrs.reserve(mapColumns.size());
+        for (auto it = mapColumns.constBegin(); it != mapColumns.constEnd(); ++it) {
+            columnPtrs.push_back(&it.value());
+        }
 
-        for (auto it = mapColumns.begin(); it != mapColumns.end(); it++) {
+        QVector<QFuture<QPair<arrow::Status, std::shared_ptr<arrow::Array>>>> futures;
+        futures.reserve(columnPtrs.size());
+        for (const QVector<QVariant> *colPtr : columnPtrs) {
+            futures.push_back(QtConcurrent::run([colPtr]() -> QPair<arrow::Status, std::shared_ptr<arrow::Array>> {
+                std::shared_ptr<arrow::Array> arr;
+                arrow::Status colSt = convertQVarianVecToArrowArray(*colPtr, &arr);
+                return {colSt, arr};
+            }));
+        }
 
-            const QVector<QVariant> &vec = it.value();
+        // Keep the source columns alive until every conversion has completed,
+        // including when one conversion reports an error.
+        for (QFuture<QPair<arrow::Status, std::shared_ptr<arrow::Array>>> &future : futures) {
+            future.waitForFinished();
+        }
 
-            std::shared_ptr<arrow::Array> arrowArr;
-            st = convertQVarianVecToArrowArray(
-                    vec,
-                    &arrowArr
-                    );
-
-            if (!st.ok()) {
+        arrowColumns->reserve(static_cast<std::size_t>(futures.size()));
+        for (int i = 0; i < futures.size(); ++i) {
+            const auto res = futures[i].result();
+            if (!res.first.ok()) {
                 einfo
-                return st;
+                return res.first;
             }
-
-            arrowColumns->push_back(arrowArr);
+            arrowColumns->push_back(res.second);
         }
 
         return st;
@@ -372,6 +397,102 @@ Err ParquetReader::Private::writeDataToParquet(
     );
 
     e = ErrorUtils::isTrue(st.ok()); ree;
+    qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "File written to:" << outputFilePath;
+
+    ERR_RETURN
+}
+
+Err ParquetReader::writeTypedColumns(
+        std::vector<ParquetTypedColumn> *columns,
+        const QString &outputFilePath
+        ) {
+
+    ERR_INIT
+
+    e = ErrorUtils::isTrue(columns != nullptr && !columns->empty()); ree;
+    e = ErrorUtils::isNotEmpty(outputFilePath); ree;
+
+    // Sort columns alphabetically to match QMap<QString, QVariant> schema ordering identically.
+    std::sort(columns->begin(), columns->end(), [](const ParquetTypedColumn &a, const ParquetTypedColumn &b) {
+        return a.name < b.name;
+    });
+
+    const int colCount = static_cast<int>(columns->size());
+    std::vector<std::shared_ptr<arrow::Field>> fields(static_cast<std::size_t>(colCount));
+    for (int i = 0; i < colCount; ++i) {
+        const ParquetTypedColumn &col = (*columns)[static_cast<std::size_t>(i)];
+        std::shared_ptr<arrow::DataType> dt;
+        switch (col.kind) {
+            case ParquetTypedColumn::Kind::Int64:   dt = arrow::int64(); break;
+            case ParquetTypedColumn::Kind::Float32: dt = arrow::float32(); break;
+            case ParquetTypedColumn::Kind::Float64: dt = arrow::float64(); break;
+            case ParquetTypedColumn::Kind::Utf8:    dt = arrow::utf8(); break;
+        }
+        fields[static_cast<std::size_t>(i)] = arrow::field(col.name.toStdString(), dt);
+    }
+
+    QVector<QFuture<QPair<arrow::Status, std::shared_ptr<arrow::Array>>>> futures;
+    futures.reserve(colCount);
+    for (int i = 0; i < colCount; ++i) {
+        ParquetTypedColumn *colPtr = &(*columns)[static_cast<std::size_t>(i)];
+        futures.push_back(QtConcurrent::run([colPtr]() -> QPair<arrow::Status, std::shared_ptr<arrow::Array>> {
+            std::shared_ptr<arrow::Array> arr;
+            arrow::Status st = arrow::Status::OK();
+            switch (colPtr->kind) {
+                case ParquetTypedColumn::Kind::Int64:
+                    st = buildParquetDataArray<arrow::Int64Builder>(colPtr->int64Vals, &arr);
+                    std::vector<std::int64_t>().swap(colPtr->int64Vals);
+                    break;
+                case ParquetTypedColumn::Kind::Float32:
+                    st = buildParquetDataArray<arrow::FloatBuilder>(colPtr->floatVals, &arr);
+                    std::vector<float>().swap(colPtr->floatVals);
+                    break;
+                case ParquetTypedColumn::Kind::Float64:
+                    st = buildParquetDataArray<arrow::DoubleBuilder>(colPtr->doubleVals, &arr);
+                    std::vector<double>().swap(colPtr->doubleVals);
+                    break;
+                case ParquetTypedColumn::Kind::Utf8:
+                    st = buildParquetDataArrayFromString<arrow::StringBuilder>(colPtr->stringVals, &arr);
+                    std::vector<std::string>().swap(colPtr->stringVals);
+                    break;
+            }
+            return {st, arr};
+        }));
+    }
+
+    // Join every conversion before inspecting errors: each task still owns a
+    // pointer into columns and may be reading its source vector.
+    for (auto &future : futures) {
+        future.waitForFinished();
+    }
+
+    std::vector<std::shared_ptr<arrow::Array>> arrowColumns;
+    arrowColumns.reserve(static_cast<std::size_t>(colCount));
+    for (int i = 0; i < colCount; ++i) {
+        const auto res = futures[i].result();
+        if (!res.first.ok()) {
+            einfo
+            rrr(eError);
+        }
+        arrowColumns.push_back(res.second);
+    }
+
+    std::shared_ptr<arrow::Schema> schema = arrow::schema(fields);
+    std::shared_ptr<arrow::Table> table = arrow::Table::Make(schema, arrowColumns);
+
+    auto outfileRes = arrow::io::FileOutputStream::Open(outputFilePath.toStdString());
+    if (!outfileRes.ok()) {
+        einfo
+        rrr(eFileError);
+    }
+    std::shared_ptr<arrow::io::FileOutputStream> outfile = *outfileRes;
+
+    arrow::Status writeSt = parquet::arrow::WriteTable(
+        *table,
+        arrow::default_memory_pool(),
+        outfile
+    );
+    e = ErrorUtils::isTrue(writeSt.ok()); ree;
     qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "File written to:" << outputFilePath;
 
     ERR_RETURN

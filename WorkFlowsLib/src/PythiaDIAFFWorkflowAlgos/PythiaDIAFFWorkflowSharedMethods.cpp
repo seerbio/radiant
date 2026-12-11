@@ -10,11 +10,15 @@
 #include "FDRCLassifierNeuralNet.h"
 #include "MS2Ion.h"
 #include "MsFrame.h"
+#include "ParallelUtils.h"
 #include "QValueSettertron.h"
 #include "TurboXIC.h"
 
+#include <QtConcurrent/QtConcurrent>
 #include <algorithm>
 #include <cmath>
+#include <utility>
+#include <vector>
 #include <QSet>
 
 
@@ -189,13 +193,11 @@ namespace {
         }
 
         const float massTol = MathUtils::calculatePPM(ms2Ion.mz, ppmTolerance);
-        const XICPoints xicPoints = turboXic.extractPointsXIC(ms2Ion.mz - massTol, ms2Ion.mz + massTol);
+        const XICPoints xicPoints = turboXic.extractPointsXIC(
+            ms2Ion.mz - massTol, ms2Ion.mz + massTol, frameIndexMin, frameIndexMax, true);
 
         double maxIntensity = 0.0;
         for (const XICPoint &xicPoint : xicPoints) {
-            if (xicPoint.scanNumber < frameIndexMin || xicPoint.scanNumber > frameIndexMax) {
-                continue;
-            }
             if (xicPoint.intensity <= maxIntensity) {
                 continue;
             }
@@ -298,8 +300,14 @@ Err PythiaDIAFFWorkflowSharedMethods::buildCandidateScoresPtrs(
 
     e = ErrorUtils::isNotEmpty(candidateScoresPairsVecBatch); ree;
 
-    for (QPair<CandidateScoresTarget, CandidateScoresDecoy> & pr : candidateScoresPairsVecBatch) {
-        candidateScoresPntrs->append({&pr.first, &pr.second});
+    const int n = candidateScoresPairsVecBatch.size();
+    const int base = candidateScoresPntrs->size();
+    candidateScoresPntrs->resize(base + 2 * n);
+    CandidateScores **dst = candidateScoresPntrs->data() + base;
+    auto *src = candidateScoresPairsVecBatch.data();
+    for (int i = 0; i < n; ++i) {
+        dst[2 * i] = &src[i].first;
+        dst[2 * i + 1] = &src[i].second;
     }
 
     ERR_RETURN
@@ -307,20 +315,23 @@ Err PythiaDIAFFWorkflowSharedMethods::buildCandidateScoresPtrs(
 }
 
 void PythiaDIAFFWorkflowSharedMethods::sortCandidatePointersDiscScoreDesc(QVector<CandidateScores*> *candidateScoresPntrs) {
-    std::sort(candidateScoresPntrs->begin(), candidateScoresPntrs->end(), [](const CandidateScores *l, const CandidateScores *r){
+    const auto featureValue = [](const CandidateScores *cs, Features feature) {
+        return cs->featuresArray.isEmpty() ? 0.0f : cs->featuresArray[feature];
+    };
+    std::sort(candidateScoresPntrs->begin(), candidateScoresPntrs->end(), [&featureValue](const CandidateScores *l, const CandidateScores *r){
 
         if (MathUtils::tSame(l->discriminantScore, r->discriminantScore, S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
 
-            if (MathUtils::tSame(l->featuresArray[CosineSimSum100], r->featuresArray[CosineSimSum100], S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
+            if (MathUtils::tSame(featureValue(l, CosineSimSum100), featureValue(r, CosineSimSum100), S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
 
-                if (MathUtils::tSame(l->featuresArray[CosineSimSpectrumOverTime], r->featuresArray[CosineSimSpectrumOverTime], S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
+                if (MathUtils::tSame(featureValue(l, CosineSimSpectrumOverTime), featureValue(r, CosineSimSpectrumOverTime), S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
                     return l->isDecoy > r->isDecoy;
                 }
 
-                return l->featuresArray[CosineSimSpectrumOverTime] > r->featuresArray[CosineSimSpectrumOverTime];
+                return featureValue(l, CosineSimSpectrumOverTime) > featureValue(r, CosineSimSpectrumOverTime);
             }
 
-            return l->featuresArray[CosineSimSum100] > r->featuresArray[CosineSimSum100];
+            return featureValue(l, CosineSimSum100) > featureValue(r, CosineSimSum100);
         }
 
         return l->discriminantScore > r->discriminantScore;
@@ -352,34 +363,21 @@ namespace {
 
         e = ErrorUtils::isFalse(featuresArrayTargetVsDecoy->isEmpty()); ree;
 
-// #define CHECK_MIN_MAX_MEANS
-        QVector<QVector<float>> vecs;
-        for (int i = 0; i < featuresArrayTargetVsDecoy->size(); i++) {
+        const int n = featuresArrayTargetVsDecoy->size();
+        const int baseCs = candidateScoresesPntrs->size();
+        const int baseFa = featuresArrayTargetVsDecoyPntrs->size();
+        candidateScoresesPntrs->resize(baseCs + 2 * n);
+        featuresArrayTargetVsDecoyPntrs->resize(baseFa + n);
 
-            const QPair<CandidateScoresTarget*, CandidateScoresDecoy*> &candidatePair = candidateScorePairs.at(i);
-            QPair<FeaturesArrayTargets, FeaturesArrayDecoys> &featuresArrayPair = (*featuresArrayTargetVsDecoy)[i];
-            featuresArrayTargetVsDecoyPntrs->push_back({&featuresArrayPair.first, &featuresArrayPair.second});
-
-#ifdef CHECK_MIN_MAX_MEANS
-            vecs.append({featuresArrayPair.first, featuresArrayPair.second});
-#endif
-            candidateScoresesPntrs->append({candidatePair.first, candidatePair.second});
+        const auto *csSrc = candidateScorePairs.constData();
+        auto *faSrc = featuresArrayTargetVsDecoy->data();
+        CandidateScores **csDst = candidateScoresesPntrs->data() + baseCs;
+        auto *faDst = featuresArrayTargetVsDecoyPntrs->data() + baseFa;
+        for (int i = 0; i < n; ++i) {
+            faDst[i] = {&faSrc[i].first, &faSrc[i].second};
+            csDst[2 * i] = csSrc[i].first;
+            csDst[2 * i + 1] = csSrc[i].second;
         }
-
-#ifdef CHECK_MIN_MAX_MEANS
-        qDebug() << "Min max mean check";
-        Eigen::MatrixX<float> mat = EigenUtils::convertQVectorsToEigenMatrix(vecs);
-        for (int i = 0; i < mat.cols(); i++) {
-            const Eigen::VectorX<float> c = mat.col(i);
-            qDebug()
-            << "Column" << i
-            << "min" << c.minCoeff()
-            << "max" << c.maxCoeff()
-            << "mean" << c.mean()
-            << "stdDev" << EigenUtils::calculateStDevOfVector(c)
-            ;
-        }
-#endif
 
         ERR_RETURN
     }
@@ -394,9 +392,11 @@ namespace {
         e = ErrorUtils::isNotEmpty(discriminantScores); ree;
         e = ErrorUtils::isEqual(discriminantScores.size(), candidateScoresesPntrs->size()); ree;
 
-        for (int i = 0; i < discriminantScores.size(); i++) {
-            CandidateScores* cs = (*candidateScoresesPntrs)[i];
-            cs->discriminantScore = discriminantScores.at(i);
+        const float *scoresSrc = discriminantScores.constData();
+        CandidateScores **dst = candidateScoresesPntrs->data();
+        const int n = discriminantScores.size();
+        for (int i = 0; i < n; i++) {
+            dst[i]->discriminantScore = scoresSrc[i];
         }
 
         ERR_RETURN
@@ -549,10 +549,12 @@ Err PythiaDIAFFWorkflowSharedMethods::buildTargetDecoyCandidateScorePairsPntrs(
 
     e = ErrorUtils::isNotEmpty(targetDecoyCandidateScorePairs); ree;
 
-    targetDecoyCandidateScorePairsPntrs->clear();
-
-    for (QPair<CandidateScoresTarget, CandidateScoresDecoy> &pr : targetDecoyCandidateScorePairs) {
-        targetDecoyCandidateScorePairsPntrs->push_back({&pr.first, &pr.second});
+    const int n = targetDecoyCandidateScorePairs.size();
+    targetDecoyCandidateScorePairsPntrs->resize(n);
+    auto *src = targetDecoyCandidateScorePairs.data();
+    auto *dst = targetDecoyCandidateScorePairsPntrs->data();
+    for (int i = 0; i < n; ++i) {
+        dst[i] = {&src[i].first, &src[i].second};
     }
 
     ERR_RETURN
@@ -580,6 +582,147 @@ namespace {
         targetDecoyCandidatePairs->erase(terminator, targetDecoyCandidatePairs->end());
     }
 
+    struct CalibrationMzEntry {
+        float mz;
+        int originalIndex;
+    };
+
+    struct CalibrationMzIndex {
+        std::vector<CalibrationMzEntry> entries;
+        std::vector<int> nanIndices;
+    };
+
+    CalibrationMzIndex buildCalibrationMzIndex(
+        const QVector<TargetDecoyCandidatePair*> &targetDecoyCandidatePairs
+        ) {
+
+        CalibrationMzIndex index;
+        index.entries.reserve(static_cast<std::size_t>(targetDecoyCandidatePairs.size()));
+        for (int i = 0; i < targetDecoyCandidatePairs.size(); ++i) {
+            TargetDecoyCandidatePair *candidate = targetDecoyCandidatePairs.at(i);
+            if (candidate == nullptr) {
+                continue;
+            }
+            const float mz = candidate->mz(false);
+            if (std::isnan(mz)) {
+                index.nanIndices.push_back(i);
+            } else {
+                index.entries.push_back({mz, i});
+            }
+        }
+        ParallelUtils::parallelSort(
+            index.entries.begin(),
+            index.entries.end(),
+            [](const CalibrationMzEntry &left, const CalibrationMzEntry &right) {
+                return left.mz < right.mz
+                    || (left.mz == right.mz && left.originalIndex < right.originalIndex);
+            });
+        return index;
+    }
+
+    QPair<Err, QPair<MzTargetKey, QVector<TargetDecoyCandidatePair*>>> filterParallelLogicIndexed(
+        const QVector<TargetDecoyCandidatePair*> &targetDecoyCandidatePairs,
+        const CalibrationMzIndex &mzIndex,
+        const PythiaParameters &pythiaParameters,
+        const MsCalibratomatic *msCalibratomatic,
+        const MsScanInfo &msScanInfo
+        ) {
+
+        if (msScanInfo.msLevel < 2) {
+            return PythiaDIAFFWorkflowSharedMethods::filterParallelLogic(
+                targetDecoyCandidatePairs,
+                pythiaParameters,
+                msCalibratomatic,
+                msScanInfo
+                );
+        }
+
+        const float precursorMzMin = msScanInfo.precursorTargetMz
+            - (msScanInfo.isoWindowLower + pythiaParameters.precursorExtractionWindowThomsons);
+        const float precursorMzMax = msScanInfo.precursorTargetMz
+            + (msScanInfo.isoWindowUpper + pythiaParameters.precursorExtractionWindowThomsons);
+        const bool useIonMobilityFilter = msScanInfo.ionMobilityDriftTime > 0.0f;
+        std::vector<int> matchingIndices;
+
+        const auto appendIfIonMobilityMatches = [&](int originalIndex) {
+            TargetDecoyCandidatePair *candidate = targetDecoyCandidatePairs.at(originalIndex);
+            if (useIonMobilityFilter && !isLibraryIonMobilityInAcquisitionWindow(
+                candidate,
+                pythiaParameters,
+                msCalibratomatic,
+                msScanInfo
+                )) {
+                return;
+            }
+            matchingIndices.push_back(originalIndex);
+        };
+
+        if (std::isnan(precursorMzMin) || std::isnan(precursorMzMax)) {
+            matchingIndices.reserve(mzIndex.entries.size() + mzIndex.nanIndices.size());
+            for (const CalibrationMzEntry &entry : mzIndex.entries) {
+                if (!(entry.mz < precursorMzMin || entry.mz > precursorMzMax)) {
+                    appendIfIonMobilityMatches(entry.originalIndex);
+                }
+            }
+        } else if (precursorMzMin <= precursorMzMax) {
+            const auto first = std::lower_bound(
+                mzIndex.entries.begin(),
+                mzIndex.entries.end(),
+                precursorMzMin,
+                [](const CalibrationMzEntry &entry, float mz) { return entry.mz < mz; });
+            const auto last = std::upper_bound(
+                first,
+                mzIndex.entries.end(),
+                precursorMzMax,
+                [](float mz, const CalibrationMzEntry &entry) { return mz < entry.mz; });
+            matchingIndices.reserve(
+                static_cast<std::size_t>(std::distance(first, last)) + mzIndex.nanIndices.size());
+            for (auto it = first; it != last; ++it) {
+                appendIfIonMobilityMatches(it->originalIndex);
+            }
+        } else {
+            matchingIndices.reserve(mzIndex.nanIndices.size());
+        }
+
+        // The legacy comparisons allow NaN precursor m/z values through.
+        for (int originalIndex : mzIndex.nanIndices) {
+            appendIfIonMobilityMatches(originalIndex);
+        }
+        std::sort(matchingIndices.begin(), matchingIndices.end());
+
+        QVector<TargetDecoyCandidatePair*> filtered;
+        filtered.reserve(static_cast<int>(matchingIndices.size()));
+        for (int originalIndex : matchingIndices) {
+            filtered.push_back(targetDecoyCandidatePairs.at(originalIndex));
+        }
+
+        if (pythiaParameters.verbosity > 0) {
+            qDebug() << "MzTargetKey" << msScanInfo.targetKey() << filtered.size() << "targetDecoyPairs found";
+        }
+        return {eNoError, {msScanInfo.targetKey(), std::move(filtered)}};
+    }
+
+    struct FilterParallelLogicIndexedFunctor {
+        typedef QPair<Err, QPair<MzTargetKey, QVector<TargetDecoyCandidatePair*>>> result_type;
+
+        const QVector<TargetDecoyCandidatePair*> *targetDecoyCandidatePairs;
+        const CalibrationMzIndex *mzIndex;
+        const PythiaParameters *pythiaParameters;
+        const MsCalibratomatic *msCalibratomatic;
+
+        result_type operator()(
+            const MsScanInfo &msScanInfo
+            ) const {
+            return filterParallelLogicIndexed(
+                *targetDecoyCandidatePairs,
+                *mzIndex,
+                *pythiaParameters,
+                msCalibratomatic,
+                msScanInfo
+                );
+        }
+    };
+
 } //namespace
 Err PythiaDIAFFWorkflowSharedMethods::buildUniqueInfoScanKeyVsTargetDecoyCandidatePointers(
         const QVector<TargetDecoyCandidatePair*> &targetDecoyCandidatePairs,
@@ -595,38 +738,41 @@ Err PythiaDIAFFWorkflowSharedMethods::buildUniqueInfoScanKeyVsTargetDecoyCandida
 
     mzTargetKeyVsTargetDecoyCandidatePointers->clear();
 
+    {
+        const CalibrationMzIndex mzIndex = buildCalibrationMzIndex(targetDecoyCandidatePairs);
 #define USE_PARALLEL_FILTERING2
 #ifdef USE_PARALLEL_FILTERING2
-    const auto filterBinder = std::bind(
-        filterParallelLogic,
-        targetDecoyCandidatePairs,
-        pythiaParameters,
-        msCalibratomatic,
-        std::placeholders::_1
-        );
+        const FilterParallelLogicIndexedFunctor filterFunctor {
+            &targetDecoyCandidatePairs,
+            &mzIndex,
+            &pythiaParameters,
+            msCalibratomatic
+        };
 
-    QFuture<QPair<Err, QPair<MzTargetKey ,QVector<TargetDecoyCandidatePair*>>>> futures = QtConcurrent::mapped(
-        msScanInfos,
-        filterBinder
-        );
-    futures.waitForFinished();
-
-    for (const QPair<Err, QPair<MzTargetKey ,QVector<TargetDecoyCandidatePair*>>> &res: futures) {
-        e = res.first; ree;
-        mzTargetKeyVsTargetDecoyCandidatePointers->insert(res.second.first, res.second.second);
-    }
-#else
-    for (const MsScanInfo &msScanInfo : msScanInfos) {
-        QPair<Err, QPair<MzTargetKey ,QVector<TargetDecoyCandidatePair*>>> result = filterParallelLogic(
-            targetDecoyCandidatePairs,
-            pythiaParameters,
-            msCalibratomatic,
-            msScanInfo
+        QFuture<QPair<Err, QPair<MzTargetKey ,QVector<TargetDecoyCandidatePair*>>>> futures = QtConcurrent::mapped(
+            msScanInfos,
+            filterFunctor
             );
-        e = result.first; ree;
-        mzTargetKeyVsTargetDecoyCandidatePointers->insert(result.second.first, result.second.second);
-    }
+        futures.waitForFinished();
+
+        for (const QPair<Err, QPair<MzTargetKey ,QVector<TargetDecoyCandidatePair*>>> &res: futures) {
+            e = res.first; ree;
+            mzTargetKeyVsTargetDecoyCandidatePointers->insert(res.second.first, res.second.second);
+        }
+#else
+        for (const MsScanInfo &msScanInfo : msScanInfos) {
+            QPair<Err, QPair<MzTargetKey ,QVector<TargetDecoyCandidatePair*>>> result = filterParallelLogicIndexed(
+                targetDecoyCandidatePairs,
+                mzIndex,
+                pythiaParameters,
+                msCalibratomatic,
+                msScanInfo
+                );
+            e = result.first; ree;
+            mzTargetKeyVsTargetDecoyCandidatePointers->insert(result.second.first, result.second.second);
+        }
 #endif
+    }
 
     ERR_RETURN
 }
@@ -749,15 +895,27 @@ Err PythiaDIAFFWorkflowSharedMethods::buildMsCalibrationReaderRows(
                 }
 
                 row.mzSearchedVec = mzSearchedVals;
-                row.mzFoundMeanVec = cs->featuresArray.mid(MzFoundMean1, top6);
-                row.mzFoundStDevVec = cs->featuresArray.mid(MzFoundStDev1, top6);
-                row.intensityFoundMaxVec = cs->featuresArray.mid(IntensityFoundMax1, top6);
+                if (cs->featuresArray.isEmpty()) {
+                    row.mzFoundMeanVec = QVector<float>(top6, 0.0f);
+                    row.mzFoundStDevVec = QVector<float>(top6, 0.0f);
+                    row.intensityFoundMaxVec = QVector<float>(top6, 0.0f);
+                } else {
+                    row.mzFoundMeanVec = cs->featuresArray.mid(MzFoundMean1, top6);
+                    row.mzFoundStDevVec = cs->featuresArray.mid(MzFoundStDev1, top6);
+                    row.intensityFoundMaxVec = cs->featuresArray.mid(IntensityFoundMax1, top6);
+                }
             }
             else {
                 row.mzSearchedVec = {cs->targetDecoyCandidatePair->mz(cs->isDecoy)};
-                row.mzFoundMeanVec = {cs->featuresArray[Ms1MzMeanFound100]};
-                row.mzFoundStDevVec = {cs->featuresArray[Ms1MzStDevFound100]};
-                row.intensityFoundMaxVec = {cs->featuresArray[Ms1IntensityFound100]};
+                const float mzFoundMean = cs->featuresArray.isEmpty()
+                    ? 0.0f : cs->featuresArray[Ms1MzMeanFound100];
+                const float mzFoundStDev = cs->featuresArray.isEmpty()
+                    ? 0.0f : cs->featuresArray[Ms1MzStDevFound100];
+                const float intensityFoundMax = cs->featuresArray.isEmpty()
+                    ? 0.0f : cs->featuresArray[Ms1IntensityFound100];
+                row.mzFoundMeanVec = {mzFoundMean};
+                row.mzFoundStDevVec = {mzFoundStDev};
+                row.intensityFoundMaxVec = {intensityFoundMax};
             }
 
             return row;

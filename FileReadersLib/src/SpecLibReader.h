@@ -5,6 +5,9 @@
 #ifndef SPECLIBREADER_H
 #define SPECLIBREADER_H
 
+#include <QList>
+#include <QVector>
+
 #include "Error.h"
 #include "FileReadersLib_Exports.h"
 
@@ -22,6 +25,11 @@ public:
     static Err getFragLibReaerRows(
         const QString &fragLibFilePath,
         QList<FragLibReaderRow> *fragLibReaderRows
+        );
+
+    static Err getFragLibReaerRows(
+        const QString &fragLibFilePath,
+        QVector<FragLibReaderRow> *fragLibReaderRows
         );
 
 };

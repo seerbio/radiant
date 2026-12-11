@@ -38,6 +38,14 @@
 #include <QtConcurrent/QtConcurrent>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <vector>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "PythiaDIAFFWorkflowAlgos/PythiaDIAFFWorkflowSharedMethods.h"
 
@@ -143,7 +151,9 @@ namespace {
         e = ErrorUtils::isFalse(candidateScoresTargetsAndDecoys->isEmpty()); ree;
 
         const auto terminatorLogic = [minMs2FragCount](CandidateScores *cs) {
-            return cs->featuresArray[CosineSimSum100] < static_cast<float>(minMs2FragCount);
+            const float cosineSimSum100 = cs->featuresArray.isEmpty()
+                ? 0.0f : cs->featuresArray[CosineSimSum100];
+            return cosineSimSum100 < static_cast<float>(minMs2FragCount);
         };
         const auto terminator = std::remove_if(
         	candidateScoresTargetsAndDecoys->begin(),
@@ -230,7 +240,15 @@ namespace {
 
         e = ErrorUtils::isNotEmpty(candidateScoreses); ree;
 
+        const auto featureValue = [](const CandidateScores *cs, Features feature) {
+            return cs->featuresArray.isEmpty() ? 0.0f : cs->featuresArray[feature];
+        };
+
         for (CandidateScores *csOG : candidateScoreses) {
+
+            if (csOG->featuresArray.isEmpty()) {
+                continue;
+            }
 
             for (const CandidateScores *csAlt : candidateScoreses) {
 
@@ -241,7 +259,7 @@ namespace {
                 if (csOG->targetKey == csAlt->targetKey) {
                     csOG->featuresArray[AltTargetKeyIdDiscScoreChargeOG_alt]
                                         = ((csOG->featuresArray[CosineSimSum100] * csOG->featuresArray[CosineSimSpectrumOverTimeCubed] * csOG->featuresArray[CosineSim100MS1])
-                                            - (csAlt->featuresArray[CosineSimSum100]  * csAlt->featuresArray[CosineSimSpectrumOverTimeCubed]  * csAlt->featuresArray[CosineSim100MS1]))
+                                            - (featureValue(csAlt, CosineSimSum100)  * featureValue(csAlt, CosineSimSpectrumOverTimeCubed)  * featureValue(csAlt, CosineSim100MS1)))
                                         / csOG->featuresArray[CosineSimSum100];
                     csOG->featuresArray[DiscriminantScore] = csOG->discriminantScore;
                     continue;
@@ -252,14 +270,14 @@ namespace {
                     if (!csAlt->isDecoy) {
                         csOG->featuresArray[AltTargetKeyIdDiscScoreChargeOG_alt]
                                             = ((csOG->featuresArray[CosineSimSum100] * csOG->featuresArray[CosineSimSpectrumOverTimeCubed] * csOG->featuresArray[CosineSim100MS1])
-                                                - (csAlt->featuresArray[CosineSimSum100]  * csAlt->featuresArray[CosineSimSpectrumOverTimeCubed]  * csAlt->featuresArray[CosineSim100MS1]))
+                                                - (featureValue(csAlt, CosineSimSum100)  * featureValue(csAlt, CosineSimSpectrumOverTimeCubed)  * featureValue(csAlt, CosineSim100MS1)))
                                             / csOG->featuresArray[CosineSimSum100];
                         csOG->featuresArray[AltTargetKeyIdTimeDeltaCharge1_1] = std::abs((csOG->scanTime - csAlt->scanTime) / csOG->scanTime);
                         break;
                     }
                     csOG->featuresArray[AltTargetKeyIdDiscScoreChargeOG_alt]
                                         = ((csOG->featuresArray[CosineSimSum100] * csOG->featuresArray[CosineSimSpectrumOverTimeCubed] * csOG->featuresArray[CosineSim100MS1])
-                                            - (csAlt->featuresArray[CosineSimSum100]  * csAlt->featuresArray[CosineSimSpectrumOverTimeCubed]  * csAlt->featuresArray[CosineSim100MS1]))
+                                            - (featureValue(csAlt, CosineSimSum100)  * featureValue(csAlt, CosineSimSpectrumOverTimeCubed)  * featureValue(csAlt, CosineSim100MS1)))
                                         / csOG->featuresArray[CosineSimSum100];
                     break;
 
@@ -267,14 +285,14 @@ namespace {
                     if (!csAlt->isDecoy) {
                         csOG->featuresArray[AltTargetKeyIdDiscScoreChargeOG_alt]
                                             = ((csOG->featuresArray[CosineSimSum100] * csOG->featuresArray[CosineSimSpectrumOverTimeCubed] * csOG->featuresArray[CosineSim100MS1])
-                                                - (csAlt->featuresArray[CosineSimSum100]  * csAlt->featuresArray[CosineSimSpectrumOverTimeCubed]  * csAlt->featuresArray[CosineSim100MS1]))
+                                                - (featureValue(csAlt, CosineSimSum100)  * featureValue(csAlt, CosineSimSpectrumOverTimeCubed)  * featureValue(csAlt, CosineSim100MS1)))
                                             / csOG->featuresArray[CosineSimSum100];
                         csOG->featuresArray[AltTargetKeyIdTimeDeltaCharge2_1] = std::abs((csOG->scanTime - csAlt->scanTime) / csOG->scanTime);
                         break;
                     }
                     csOG->featuresArray[AltTargetKeyIdDiscScoreChargeOG_alt]
                                         = ((csOG->featuresArray[CosineSimSum100] * csOG->featuresArray[CosineSimSpectrumOverTimeCubed] * csOG->featuresArray[CosineSim100MS1])
-                                            - (csAlt->featuresArray[CosineSimSum100]  * csAlt->featuresArray[CosineSimSpectrumOverTimeCubed]  * csAlt->featuresArray[CosineSim100MS1]))
+                                            - (featureValue(csAlt, CosineSimSum100)  * featureValue(csAlt, CosineSimSpectrumOverTimeCubed)  * featureValue(csAlt, CosineSim100MS1)))
                                         / csOG->featuresArray[CosineSimSum100];
                     break;
 
@@ -282,14 +300,14 @@ namespace {
                     if (!csAlt->isDecoy) {
                         csOG->featuresArray[AltTargetKeyIdDiscScoreChargeOG_alt]
                                             = ((csOG->featuresArray[CosineSimSum100] * csOG->featuresArray[CosineSimSpectrumOverTimeCubed] * csOG->featuresArray[CosineSim100MS1])
-                                                - (csAlt->featuresArray[CosineSimSum100]  * csAlt->featuresArray[CosineSimSpectrumOverTimeCubed]  * csAlt->featuresArray[CosineSim100MS1]))
+                                                - (featureValue(csAlt, CosineSimSum100)  * featureValue(csAlt, CosineSimSpectrumOverTimeCubed)  * featureValue(csAlt, CosineSim100MS1)))
                                             / csOG->featuresArray[CosineSimSum100];
                         csOG->featuresArray[AltTargetKeyIdTimeDeltaCharge3_1] = std::abs((csOG->scanTime - csAlt->scanTime) / csOG->scanTime);
                         break;
                     }
                     csOG->featuresArray[AltTargetKeyIdDiscScoreChargeOG_alt]
                                         = ((csOG->featuresArray[CosineSimSum100] * csOG->featuresArray[CosineSimSpectrumOverTimeCubed] * csOG->featuresArray[CosineSim100MS1])
-                                            - (csAlt->featuresArray[CosineSimSum100]  * csAlt->featuresArray[CosineSimSpectrumOverTimeCubed]  * csAlt->featuresArray[CosineSim100MS1]))
+                                            - (featureValue(csAlt, CosineSimSum100)  * featureValue(csAlt, CosineSimSpectrumOverTimeCubed)  * featureValue(csAlt, CosineSim100MS1)))
                                         / csOG->featuresArray[CosineSimSum100];
                     break;
 
@@ -297,14 +315,14 @@ namespace {
                     if (!csAlt->isDecoy) {
                         csOG->featuresArray[AltTargetKeyIdDiscScoreChargeOG_alt]
                                             = ((csOG->featuresArray[CosineSimSum100] * csOG->featuresArray[CosineSimSpectrumOverTimeCubed] * csOG->featuresArray[CosineSim100MS1])
-                                                - (csAlt->featuresArray[CosineSimSum100]  * csAlt->featuresArray[CosineSimSpectrumOverTimeCubed]  * csAlt->featuresArray[CosineSim100MS1]))
+                                                - (featureValue(csAlt, CosineSimSum100)  * featureValue(csAlt, CosineSimSpectrumOverTimeCubed)  * featureValue(csAlt, CosineSim100MS1)))
                                             / csOG->featuresArray[CosineSimSum100];
                         csOG->featuresArray[AltTargetKeyIdTimeDeltaCharge4_1] = std::abs((csOG->scanTime - csAlt->scanTime) / csOG->scanTime);
                         break;
                     }
                     csOG->featuresArray[AltTargetKeyIdDiscScoreChargeOG_alt]
                                         = ((csOG->featuresArray[CosineSimSum100] * csOG->featuresArray[CosineSimSpectrumOverTimeCubed] * csOG->featuresArray[CosineSim100MS1])
-                                            - (csAlt->featuresArray[CosineSimSum100]  * csAlt->featuresArray[CosineSimSpectrumOverTimeCubed]  * csAlt->featuresArray[CosineSim100MS1]))
+                                            - (featureValue(csAlt, CosineSimSum100)  * featureValue(csAlt, CosineSimSpectrumOverTimeCubed)  * featureValue(csAlt, CosineSim100MS1)))
                                         / csOG->featuresArray[CosineSimSum100];
                     break;
 
@@ -328,12 +346,46 @@ namespace {
         PythiaDIAFFWorkflowSharedMethods::sortCandidatePointersDiscScoreDesc(candidateScoresPntrs);
 
         QHash<PeptideStringWithMods, QVector<CandidateScores*>> pepStrWModsVsCandScoresEntries;
+        pepStrWModsVsCandScoresEntries.reserve(candidateScoresPntrs->size() / 2 + 1);
         for (CandidateScores *cs : *candidateScoresPntrs) {
             pepStrWModsVsCandScoresEntries[cs->targetDecoyCandidatePair->peptideStringWithMods()].push_back(cs);
         }
 
-        for (const QVector<CandidateScores*> &csPntrs : pepStrWModsVsCandScoresEntries) {
-            e = populateAltIdTargetKeysLogic(csPntrs); ree;
+        QVector<const QVector<CandidateScores*>*> groups;
+        groups.reserve(pepStrWModsVsCandScoresEntries.size());
+        for (auto it = pepStrWModsVsCandScoresEntries.constBegin(); it != pepStrWModsVsCandScoresEntries.constEnd(); ++it) {
+            if (it.value().size() > 1) {
+                groups.push_back(&it.value());
+            }
+        }
+
+        const int ng = groups.size();
+        if (ng < 2048) {
+            for (const QVector<CandidateScores*> *group : groups) {
+                e = populateAltIdTargetKeysLogic(*group); ree;
+            }
+        } else {
+            const int chunks = std::min(ng, ParallelUtils::globalThreadPoolThreadCount());
+            const int chunkSize = (ng + chunks - 1) / chunks;
+            QVector<QFuture<Err>> futures;
+            futures.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(ng, start + chunkSize);
+                if (start >= end) break;
+                futures.push_back(QtConcurrent::run([&groups, start, end]() -> Err {
+                    for (int i = start; i < end; ++i) {
+                        const Err err = populateAltIdTargetKeysLogic(*groups.at(i));
+                        if (err != eNoError) return err;
+                    }
+                    return eNoError;
+                }));
+            }
+            for (auto &future : futures) {
+                const Err err = future.result();
+                if (err != eNoError && e == eNoError) e = err;
+            }
+            ree;
         }
 
         ERR_RETURN
@@ -343,56 +395,421 @@ namespace {
         const QVector<CandidateScores*> &candidateScoresPntrs,
         bool writeShortReport,
         const QString &outputFolderPath,
-        MsReaderPointerAcc *msReaderPointerAcc
+        const QString &msDataFilePath,
+        bool includeIonMobility
         ) {
         ERR_INIT
 
-        const bool includeIonMobility = msReaderPointerAcc != nullptr
-            && !msReaderPointerAcc->ptr.isNull()
-            && msReaderPointerAcc->ptr->hasIonMobility();
+        // Match ParquetReader::write: an empty result set is an error.
+        e = ErrorUtils::isNotEmpty(candidateScoresPntrs); ree;
+
+        QString resultsFilePath = msDataFilePath + S_GLOBAL_SETTINGS.DOT_RADIANT_DIA_FILE_EXTENSION;
+        if (!outputFolderPath.isEmpty()) {
+            const QFileInfo fileInfo(resultsFilePath);
+            resultsFilePath = outputFolderPath + fileInfo.fileName();
+        }
 
         if (writeShortReport) {
-
-            QVector<CandidateScoresReaderRowTrunc> candidateScoreReaderRows;
-            std::transform(
-                    candidateScoresPntrs.begin(),
-                    candidateScoresPntrs.end(),
-                    std::back_inserter(candidateScoreReaderRows),
-                    [includeIonMobility](const CandidateScores *cs){
-                        return CandidateScoresReaderRowTrunc::buildCandidateScoresReaderRow(cs, includeIonMobility);
+            const int n = candidateScoresPntrs.size();
+            QVector<CandidateScoresReaderRowTrunc> candidateScoreReaderRows(n);
+            const int chunks = std::min(n, ParallelUtils::globalThreadPoolThreadCount());
+            const int chunkSize = std::max(1, (n + chunks - 1) / chunks);
+            QVector<QFuture<void>> futs;
+            futs.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(n, start + chunkSize);
+                if (start >= end) break;
+                futs.push_back(QtConcurrent::run([&candidateScoresPntrs, &candidateScoreReaderRows, includeIonMobility, start, end]() {
+                    for (int i = start; i < end; ++i) {
+                        candidateScoreReaderRows[i] = CandidateScoresReaderRowTrunc::buildCandidateScoresReaderRow(
+                            candidateScoresPntrs.at(i), includeIonMobility);
                     }
-                    );
-
-            QString resultsFilePath = msReaderPointerAcc->ptr->filePath() + S_GLOBAL_SETTINGS.DOT_RADIANT_DIA_FILE_EXTENSION;
-
-            if (!outputFolderPath.isEmpty()) {
-                const QFileInfo fileInfo(resultsFilePath);
-                const QString msDataFileName = fileInfo.fileName();
-                resultsFilePath = outputFolderPath + msDataFileName;
+                }));
             }
+            for (auto &f : futs) f.waitForFinished();
             e = ParquetReader::write(candidateScoreReaderRows, resultsFilePath); ree;
-
             ERR_RETURN
         }
 
-        QVector<CandidateScoresReaderRow> candidateScoreReaderRows;
-        std::transform(
-                candidateScoresPntrs.begin(),
-                candidateScoresPntrs.end(),
-                std::back_inserter(candidateScoreReaderRows),
-                [includeIonMobility](const CandidateScores *cs){
-                    return CandidateScoresReaderRow::buildCandidateScoresReaderRow(cs, includeIonMobility);
-                }
-                );
+        using namespace CandidateScoresReaderRowNamespace;
+        const int n = candidateScoresPntrs.size();
+        const std::size_t un = static_cast<std::size_t>(n);
 
-        QString resultsFilePath = msReaderPointerAcc->ptr->filePath() + S_GLOBAL_SETTINGS.DOT_RADIANT_DIA_FILE_EXTENSION;
-
-        if (!outputFolderPath.isEmpty()) {
-            const QFileInfo fileInfo(resultsFilePath);
-            const QString msDataFileName = fileInfo.fileName();
-            resultsFilePath = outputFolderPath + msDataFileName;
+        // Precompute per-row ms2Searched (12 floats), ionLabels (12 strings) & decoy-mutated peptide string in parallel.
+        std::vector<std::array<float, 12>> mzSearchedRows(un);
+        std::vector<std::array<std::string, 12>> ionLabelRows(un);
+        std::vector<std::string> pepWithModsUtf8(un);
+        {
+            const int chunks = std::min(n, ParallelUtils::globalThreadPoolThreadCount());
+            const int chunkSize = std::max(1, (n + chunks - 1) / chunks);
+            QVector<QFuture<void>> futs;
+            futs.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(n, start + chunkSize);
+                if (start >= end) break;
+                futs.push_back(QtConcurrent::run([&candidateScoresPntrs, &mzSearchedRows, &ionLabelRows, &pepWithModsUtf8, start, end]() {
+                    for (int i = start; i < end; ++i) {
+                        const CandidateScores *cs = candidateScoresPntrs.at(i);
+                        auto &arr = mzSearchedRows[static_cast<std::size_t>(i)];
+                        arr.fill(-1.0f);
+                        auto &labels = ionLabelRows[static_cast<std::size_t>(i)];
+                        const QVector<MS2Ion> ms2Ions = cs->isDecoy
+                            ? cs->targetDecoyCandidatePair->ms2IonsDecoy()
+                            : cs->targetDecoyCandidatePair->ms2IonsTarget();
+                        const int lim = std::min(12, ms2Ions.size());
+                        for (int k = 0; k < lim; ++k) {
+                            arr[static_cast<std::size_t>(k)] = ms2Ions.at(k).mz;
+                        }
+                        if (cs->ionLabels.size() >= 12) {
+                            for (int k = 0; k < 12; ++k) {
+                                const QByteArray label = cs->ionLabels.at(k).toUtf8();
+                                labels[static_cast<std::size_t>(k)].assign(
+                                    label.constData(), static_cast<std::size_t>(label.size()));
+                            }
+                        } else {
+                            for (const MS2Ion &ms2Ion : ms2Ions) {
+                                if (ms2Ion.rank >= 0 && ms2Ion.rank < 12) {
+                                    const QByteArray label = ms2Ion.ionLabel.toUtf8();
+                                    labels[static_cast<std::size_t>(ms2Ion.rank)].assign(
+                                        label.constData(), static_cast<std::size_t>(label.size()));
+                                }
+                            }
+                        }
+                        const PeptideStringWithMods origin = cs->targetDecoyCandidatePair->peptideStringWithMods();
+                        const QString reported = cs->isDecoy
+                            ? AminoAcids::mutatePenultimatePeptideResidues(origin)
+                            : origin;
+                        const QByteArray u = reported.toUtf8();
+                        pepWithModsUtf8[static_cast<std::size_t>(i)].assign(u.constData(), static_cast<std::size_t>(u.size()));
+                    }
+                }));
+            }
+            for (auto &f : futs) f.waitForFinished();
         }
-        e = ParquetReader::write(candidateScoreReaderRows, resultsFilePath); ree;
+
+        // Define feature-indexed float columns matching CandidateScoresReaderRow::map()
+        struct FeatColSpec { QString name; Features feat; bool imOnly; };
+        const std::vector<FeatColSpec> featCols = {
+            {COS_SIM_SUM_100, CosineSimSum100, false},
+            {COS_SIM_SUM_100_GREATER_80, CosineSimSum100GreaterThan80, false},
+            {ALL_MAX_IND_CNT, AllignedMaxIndexesCount, false},
+            {COS_SIM_SUM_MS1_100, CosineSim100MS1, false},
+            {COS_SIM_SPEC_CUBED, CosineSimSpectrumCubed, false},
+            {KL_DIV_SPEC_CUBE_RT, KlDivSpectrumCubeRoot, false},
+            {COS_SIM_SUM_45, CosineSimSum45, false},
+            {COS_SIM_SUM_TOP_6, CosineSimSumTop, false},
+            {COS_SIM_SUM_BOTTOM_6, CosineSimSumBottom, false},
+            {TOP_BOTTOM_RATIO, TopBottomRatio, false},
+            {TOP_BOTTOME_RATIO_NORM, TopBottomRatioNorm, false},
+            {CHARGE, Charge, false},
+            {MASS, Mass, false},
+            {SCAN_TIME_DELTA, ScanTimeDelta, false},
+            {SCAN_TIME_PD, ScanTimePd, false},
+            {SCAN_ION_CNT, ScanIonCount, false},
+            {MZ_NORM, MzNorm, false},
+            {KL_DIV_SPEC, KlDivSpectrum, false},
+            {COSINE_SIM_SPEC, CosineSimSpectrum, false},
+            {COSINE_SIM_SUM_MS1_45, CosineSim45MS1, false},
+            {COSINE_SIM_SUM_MS1_PRE_MONO, CosineSim100MS1PreMono, false},
+            {COSINE_SIM_SUM_MS1_ISO_1, CosineSim100MS1Iso1, false},
+            {COSINE_SIM_SUM_MS1_ISO_2, CosineSim100MS1Iso2, false},
+            {PEP_LEN_NORM, PeptideLengthNorm, false},
+            {SCAN_TIME_PRED, ScanTimePredicted, false},
+            {THEO_FRAG_CNT, TheoFragmentCount, false},
+            {TOT_INT_LOG, TotalIntensityLog, false},
+            {PEAK_RATIO_1, PeakShapeRatio1, false},
+            {PEAK_RATIO_2, PeakShapeRatio2, false},
+            {PEAK_RATIO_3, PeakShapeRatio3, false},
+            {SHADOW_COSINE_SIM_SUM, ShadowsCosineSimSum, false},
+            {IRT_PRED, IRTPredicted, false},
+            {ION_MOBILITY_DELTA, IonMobilityDelta, true},
+            {ION_MOBILITY_DELTA_ABS, IonMobilityDeltaAbs, true},
+            {ION_MOBILITY_PD_ABS, IonMobilityPdAbs, true},
+            {MS2_ION_MOBILITY_WEIGHTED_DELTA, Ms2IonMobilityWeightedDelta, true},
+            {MS2_ION_MOBILITY_WEIGHTED_DELTA_ABS, Ms2IonMobilityWeightedDeltaAbs, true},
+            {MS2_ION_MOBILITY_APEX_DELTA_ABS_MEAN, Ms2IonMobilityApexDeltaAbsMean, true},
+            {MS2_ION_MOBILITY_APEX_DELTA_ABS_STDEV, Ms2IonMobilityApexDeltaAbsStDev, true},
+            {MS2_ION_MOBILITY_MATCHED_ION_FRACTION, Ms2IonMobilityMatchedIonFraction, true},
+            {MS2_ION_MOBILITY_MATCHED_ION_FRACTION_WEIGHTED, Ms2IonMobilityMatchedIonFractionWeighted, true},
+            {MS2_ION_MOBILITY_MATCHED_TOP3_ION_FRACTION, Ms2IonMobilityMatchedTop3IonFraction, true},
+            {MS2_ION_MOBILITY_FWHM_MEAN, Ms2IonMobilityFwhmMean, true},
+            {MS2_ION_MOBILITY_FWHM_STDEV, Ms2IonMobilityFwhmStDev, true},
+            {COS_SIM_ANCH_1, CosineSimToAnchor1, false}, {COS_SIM_ANCH_2, CosineSimToAnchor2, false},
+            {COS_SIM_ANCH_3, CosineSimToAnchor3, false}, {COS_SIM_ANCH_4, CosineSimToAnchor4, false},
+            {COS_SIM_ANCH_5, CosineSimToAnchor5, false}, {COS_SIM_ANCH_6, CosineSimToAnchor6, false},
+            {COS_SIM_ANCH_7, CosineSimToAnchor7, false}, {COS_SIM_ANCH_8, CosineSimToAnchor8, false},
+            {COS_SIM_ANCH_9, CosineSimToAnchor9, false}, {COS_SIM_ANCH_10, CosineSimToAnchor10, false},
+            {COS_SIM_ANCH_11, CosineSimToAnchor11, false}, {COS_SIM_ANCH_12, CosineSimToAnchor12, false},
+            {MZ_FND_MEAN_1, MzFoundMean1, false}, {MZ_FND_MEAN_2, MzFoundMean2, false},
+            {MZ_FND_MEAN_3, MzFoundMean3, false}, {MZ_FND_MEAN_4, MzFoundMean4, false},
+            {MZ_FND_MEAN_5, MzFoundMean5, false}, {MZ_FND_MEAN_6, MzFoundMean6, false},
+            {MZ_FND_MEAN_7, MzFoundMean7, false}, {MZ_FND_MEAN_8, MzFoundMean8, false},
+            {MZ_FND_MEAN_9, MzFoundMean9, false}, {MZ_FND_MEAN_10, MzFoundMean10, false},
+            {MZ_FND_MEAN_11, MzFoundMean11, false}, {MZ_FND_MEAN_12, MzFoundMean12, false},
+            {AA_A, AminoAcidCountA, false}, {AA_C, AminoAcidCountC, false}, {AA_D, AminoAcidCountD, false},
+            {AA_E, AminoAcidCountE, false}, {AA_F, AminoAcidCountF, false}, {AA_G, AminoAcidCountG, false},
+            {AA_H, AminoAcidCountH, false}, {AA_I, AminoAcidCountI, false}, {AA_K, AminoAcidCountK, false},
+            {AA_L, AminoAcidCountL, false}, {AA_M, AminoAcidCountM, false}, {AA_N, AminoAcidCountN, false},
+            {AA_P, AminoAcidCountP, false}, {AA_Q, AminoAcidCountQ, false}, {AA_R, AminoAcidCountR, false},
+            {AA_S, AminoAcidCountS, false}, {AA_T, AminoAcidCountT, false}, {AA_V, AminoAcidCountV, false},
+            {AA_W, AminoAcidCountW, false}, {AA_Y, AminoAcidCountY, false}, {AA_B, AminoAcidCountB, false},
+            {AA_J, AminoAcidCountJ, false}, {AA_O, AminoAcidCountO, false}, {AA_U, AminoAcidCountU, false},
+            {AA_X, AminoAcidCountX, false}, {AA_Z, AminoAcidCountZ, false},
+            {MZ_FND_STDEV_1, MzFoundStDev1, false}, {MZ_FND_STDEV_2, MzFoundStDev2, false},
+            {MZ_FND_STDEV_3, MzFoundStDev3, false}, {MZ_FND_STDEV_4, MzFoundStDev4, false},
+            {MZ_FND_STDEV_5, MzFoundStDev5, false}, {MZ_FND_STDEV_6, MzFoundStDev6, false},
+            {ALT_TARG_ID_DISC_SCORE_CHRG_OG_ALT, AltTargetKeyIdDiscScoreChargeOG_alt, false},
+            {ALT_TARG_ID_DISC_SCORE_CHRG1_1, AltTargetKeyIdDiscScoreCharge1_1, false},
+            {ALT_TARG_ID_DISC_SCORE_CHRG1_2, AltTargetKeyIdDiscScoreCharge1_2, false},
+            {ALT_TARG_ID_DISC_SCORE_CHRG2_1, AltTargetKeyIdDiscScoreCharge2_1, false},
+            {ALT_TARG_ID_DISC_SCORE_CHRG2_2, AltTargetKeyIdDiscScoreCharge2_2, false},
+            {ALT_TARG_ID_DISC_SCORE_CHRG3_1, AltTargetKeyIdDiscScoreCharge3_1, false},
+            {ALT_TARG_ID_DISC_SCORE_CHRG3_2, AltTargetKeyIdDiscScoreCharge3_2, false},
+            {ALT_TARG_ID_DISC_SCORE_CHRG4_1, AltTargetKeyIdDiscScoreCharge4_1, false},
+            {ALT_TARG_ID_DISC_SCORE_CHRG4_2, AltTargetKeyIdDiscScoreCharge4_2, false},
+            {ALT_TARG_ID_TIME_DELTA_CHRG1_1, AltTargetKeyIdTimeDeltaCharge1_1, false},
+            {ALT_TARG_ID_TIME_DELTA_CHRG2_1, AltTargetKeyIdTimeDeltaCharge2_1, false},
+            {ALT_TARG_ID_TIME_DELTA_CHRG3_1, AltTargetKeyIdTimeDeltaCharge3_1, false},
+            {ALT_TARG_ID_TIME_DELTA_CHRG4_1, AltTargetKeyIdTimeDeltaCharge4_1, false},
+            {MS1_MZ_MEAN_FND_100, Ms1MzMeanFound100, false},
+            {MS1_MZ_MEAN_FND_45, Ms1MzMeanFound45, false},
+            {MS1_MZ_MEAN_FND_PRE_MONO, Ms1MzMeanFoundPreMono, false},
+            {MS1_MZ_MEAN_FND_ISO1, Ms1MzMeanFoundIso1, false},
+            {MS1_MZ_MEAN_FND_ISO2, Ms1MzMeanFoundIso2, false},
+            {MS1_MZ_MEAN_FND_100_PPM, Ms1MzMeanFound100PPM, false},
+            {MS1_MZ_MEAN_FND_45_PPM, Ms1MzMeanFound45PPM, false},
+            {MS1_MZ_MEAN_FND_PRE_MONO_PPM, Ms1MzMeanFoundPreMonoPPM, false},
+            {MS1_MZ_MEAN_FND_ISO_1_PPM, Ms1MzMeanFoundIso1PPM, false},
+            {MS1_MZ_MEAN_FND_ISO_2_PPM, Ms1MzMeanFoundIso2PPM, false},
+            {MS1_MZ_MEAN_FND_100_STD, Ms1MzStDevFound100, false},
+            {MS1_MZ_MEAN_FND_45_STD, Ms1MzStDevFound45, false},
+            {MS1_MZ_MEAN_FND_PRE_MONO_STD, Ms1MzStDevFoundPreMono, false},
+            {MS1_MZ_MEAN_FND_ISO_1_STD, Ms1MzStDevFoundIso1, false},
+            {MS1_MZ_MEAN_FND_ISO_2_STD, Ms1MzStDevFoundIso2, false},
+            {MS1_INTZ_FND_100, Ms1IntensityFound100, false},
+            {MS1_INTZ_FND_APEX_100_IM, Ms1IntensityFoundApex100IM, true},
+            {MS1_INTZ_FND_45, Ms1IntensityFound45, false},
+            {MS1_INTZ_FND_PRE_MONO, Ms1IntensityFoundPreMono, false},
+            {MS1_INTZ_FND_ISO_1, Ms1IntensityFoundIso1, false},
+            {MS1_INTZ_FND_ISO_2, Ms1IntensityFoundIso2, false},
+            {COS_SIM_SPEC_TIME, CosineSimSpectrumOverTime, false},
+            {COS_SIM_SPEC_TIME_CUBED, CosineSimSpectrumOverTimeCubed, false},
+            {COS_SIM_SPEC_STDEV, CosineSimSpectrumStDev, false},
+            {COS_SIM_SUM100_MS1, CosineSimSum100MS1, false},
+            {MS1_AVERAGINE, MS1Averagine, false},
+            {COS_SIM_SUM100_WIN_1p5X, CosineSimSum100Window1p5X, false},
+            {COS_SIM_SUM100_WIN_2X, CosineSimSum100Window2X, false},
+            {TOT_INTENSITY_PEAK_HEIGHTS, TotalIntensityPeakHeights, false},
+            {TARGET_WINDOW_LOCATION, TargetWindowLocation, false},
+        };
+
+        std::vector<ParquetTypedColumn> columns;
+        columns.reserve(212);
+
+        std::vector<std::function<void(ParquetTypedColumn *)>> builders;
+        builders.reserve(212);
+
+        auto addCol = [&](const QString &name, ParquetTypedColumn::Kind kind, std::function<void(ParquetTypedColumn *)> fn) {
+            ParquetTypedColumn col;
+            col.name = name;
+            col.kind = kind;
+            columns.push_back(std::move(col));
+            builders.push_back(std::move(fn));
+        };
+
+        for (const FeatColSpec &spec : featCols) {
+            if (spec.imOnly && !includeIonMobility) continue;
+            const Features f = spec.feat;
+            addCol(spec.name, ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un, f](ParquetTypedColumn *col) {
+                col->floatVals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) {
+                    col->floatVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->featuresArray[f];
+                }
+            });
+        }
+
+        // IntensityFoundMax1..12, MzSearched1..12, IonLabel1..12
+        const QString intNames[12] = {INTS_FND_MAX_1, INTS_FND_MAX_2, INTS_FND_MAX_3, INTS_FND_MAX_4,
+            INTS_FND_MAX_5, INTS_FND_MAX_6, INTS_FND_MAX_7, INTS_FND_MAX_8,
+            INTS_FND_MAX_9, INTS_FND_MAX_10, INTS_FND_MAX_11, INTS_FND_MAX_12};
+        const QString mzNames[12] = {MZ_SEARCHED_1, MZ_SEARCHED_2, MZ_SEARCHED_3, MZ_SEARCHED_4,
+            MZ_SEARCHED_5, MZ_SEARCHED_6, MZ_SEARCHED_7, MZ_SEARCHED_8,
+            MZ_SEARCHED_9, MZ_SEARCHED_10, MZ_SEARCHED_11, MZ_SEARCHED_12};
+        const QString lblNames[12] = {ION_LABEL_1, ION_LABEL_2, ION_LABEL_3, ION_LABEL_4,
+            ION_LABEL_5, ION_LABEL_6, ION_LABEL_7, ION_LABEL_8,
+            ION_LABEL_9, ION_LABEL_10, ION_LABEL_11, ION_LABEL_12};
+
+        for (int k = 0; k < 12; ++k) {
+            addCol(intNames[k], ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un, k](ParquetTypedColumn *col) {
+                col->floatVals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) {
+                    col->floatVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->integrations.at(k);
+                }
+            });
+            addCol(mzNames[k], ParquetTypedColumn::Kind::Float32, [&mzSearchedRows, un, k](ParquetTypedColumn *col) {
+                col->floatVals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) {
+                    col->floatVals[i] = mzSearchedRows[i][static_cast<std::size_t>(k)];
+                }
+            });
+            addCol(lblNames[k], ParquetTypedColumn::Kind::Utf8, [&ionLabelRows, un, k](ParquetTypedColumn *col) {
+                col->stringVals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) {
+                    col->stringVals[i] = std::move(ionLabelRows[i][static_cast<std::size_t>(k)]);
+                }
+            });
+        }
+
+        // Scalar float columns
+        addCol(IRT_EMP, ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->floatVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->floatVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->empiricalIRT;
+        });
+        addCol(SCAN_TIME, ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->floatVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->floatVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->scanTime;
+        });
+        addCol(SCAN_TIME_START, ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->floatVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->floatVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->scanTimeStart;
+        });
+        addCol(SCAN_TIME_END, ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->floatVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->floatVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->scanTimeEnd;
+        });
+        addCol(TOT_INTENSITY_RAW, ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->floatVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) {
+                const auto &integ = candidateScoresPntrs.at(static_cast<int>(i))->integrations;
+                col->floatVals[i] = std::accumulate(integ.begin(), integ.end(), 0.0f);
+            }
+        });
+
+        // Scalar double columns
+        addCol(CLASS_SCR, ParquetTypedColumn::Kind::Float64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->doubleVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->doubleVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->classifierScore;
+        });
+        addCol(DISC_SCR, ParquetTypedColumn::Kind::Float64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->doubleVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->doubleVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->discriminantScore;
+        });
+        addCol(Q_VAL, ParquetTypedColumn::Kind::Float64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->doubleVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->doubleVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->qValue;
+        });
+        addCol(DECOY_RATIO, ParquetTypedColumn::Kind::Float64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->doubleVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->doubleVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->decoyRatio;
+        });
+        addCol(PRECURSOR_Q_VAL, ParquetTypedColumn::Kind::Float64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->doubleVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->doubleVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->precursorQValue;
+        });
+        addCol(PEPTIDE_Q_VAL, ParquetTypedColumn::Kind::Float64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->doubleVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->doubleVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->peptideQValue;
+        });
+        addCol(PROTEIN_Q_VAL, ParquetTypedColumn::Kind::Float64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->doubleVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->doubleVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->proteinQValue;
+        });
+
+        // Scalar int64 columns
+        addCol(IS_DECOY, ParquetTypedColumn::Kind::Int64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->int64Vals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) {
+                const CandidateScores *cs = candidateScoresPntrs.at(static_cast<int>(i));
+                col->int64Vals[i] = (cs->targetDecoyCandidatePair->isDecoy() || cs->isDecoy) ? 1 : 0;
+            }
+        });
+        addCol(SCAN_NUM, ParquetTypedColumn::Kind::Int64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->int64Vals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->int64Vals[i] = candidateScoresPntrs.at(static_cast<int>(i))->scanNumber;
+        });
+        addCol(CLASS_FOLD, ParquetTypedColumn::Kind::Int64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->int64Vals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->int64Vals[i] = candidateScoresPntrs.at(static_cast<int>(i))->classifierFold;
+        });
+        addCol(IS_BEST_PRECURSOR_CANDIDATE, ParquetTypedColumn::Kind::Int64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->int64Vals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->int64Vals[i] = candidateScoresPntrs.at(static_cast<int>(i))->isBestPrecursorCandidate;
+        });
+        addCol(IS_BEST_PEPTIDE_CANDIDATE, ParquetTypedColumn::Kind::Int64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->int64Vals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->int64Vals[i] = candidateScoresPntrs.at(static_cast<int>(i))->isBestPeptideCandidate;
+        });
+        addCol(IS_BEST_PROTEIN_CANDIDATE, ParquetTypedColumn::Kind::Int64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->int64Vals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) col->int64Vals[i] = candidateScoresPntrs.at(static_cast<int>(i))->isBestProteinCandidate;
+        });
+
+        // Scalar string columns
+        addCol(TARG_KEY, ParquetTypedColumn::Kind::Utf8, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->stringVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) {
+                const QByteArray u = candidateScoresPntrs.at(static_cast<int>(i))->targetKey.toUtf8();
+                col->stringVals[i].assign(u.constData(), static_cast<std::size_t>(u.size()));
+            }
+        });
+        addCol(PEP_STR_W_MODS, ParquetTypedColumn::Kind::Utf8, [&pepWithModsUtf8](ParquetTypedColumn *col) {
+            col->stringVals = std::move(pepWithModsUtf8);
+        });
+        addCol(PEP_STR_W_MODS_DECOY_OG, ParquetTypedColumn::Kind::Utf8, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->stringVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) {
+                const QByteArray u = candidateScoresPntrs.at(static_cast<int>(i))->targetDecoyCandidatePair->peptideStringWithMods().toUtf8();
+                col->stringVals[i].assign(u.constData(), static_cast<std::size_t>(u.size()));
+            }
+        });
+        addCol(PROT_GRP, ParquetTypedColumn::Kind::Utf8, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+            col->stringVals.resize(un);
+            for (std::size_t i = 0; i < un; ++i) {
+                const QByteArray u = candidateScoresPntrs.at(static_cast<int>(i))->proteinGroup.toUtf8();
+                col->stringVals[i].assign(u.constData(), static_cast<std::size_t>(u.size()));
+            }
+        });
+
+        if (includeIonMobility) {
+            addCol(IIM_EMP, ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+                col->floatVals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) col->floatVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->empiricalIIM;
+            });
+            addCol(ION_MOBILITY_LIBRARY, ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+                col->floatVals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) col->floatVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->targetDecoyCandidatePair->iIM();
+            });
+            addCol(ION_MOBILITY_FOUND, ParquetTypedColumn::Kind::Float32, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+                col->floatVals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) col->floatVals[i] = candidateScoresPntrs.at(static_cast<int>(i))->imDriftTime;
+            });
+            addCol(ION_MOBILITY_INDEX, ParquetTypedColumn::Kind::Int64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+                col->int64Vals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) col->int64Vals[i] = candidateScoresPntrs.at(static_cast<int>(i))->ionMobilityIndex;
+            });
+            addCol(ION_MOBILITY_INDEX_START, ParquetTypedColumn::Kind::Int64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+                col->int64Vals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) col->int64Vals[i] = candidateScoresPntrs.at(static_cast<int>(i))->ionMobilityIndexStart;
+            });
+            addCol(ION_MOBILITY_INDEX_END, ParquetTypedColumn::Kind::Int64, [&candidateScoresPntrs, un](ParquetTypedColumn *col) {
+                col->int64Vals.resize(un);
+                for (std::size_t i = 0; i < un; ++i) col->int64Vals[i] = candidateScoresPntrs.at(static_cast<int>(i))->ionMobilityIndexEnd;
+            });
+        }
+
+        // Populate all columns in parallel across all threads
+        QVector<QFuture<void>> colFutures;
+        colFutures.reserve(static_cast<int>(columns.size()));
+        for (std::size_t idx = 0; idx < columns.size(); ++idx) {
+            ParquetTypedColumn *colPtr = &columns[idx];
+            colFutures.push_back(QtConcurrent::run([colPtr, &builders, idx]() { builders[idx](colPtr); }));
+        }
+        for (auto &f : colFutures) f.waitForFinished();
+
+        std::vector<std::array<float, 12>>().swap(mzSearchedRows);
+        e = ParquetReader::writeTypedColumns(&columns, resultsFilePath); ree;
 
         ERR_RETURN
     }
@@ -403,8 +820,7 @@ namespace {
         }
 
         constexpr int requiredOutputIonCount = 12;
-        return candidateScores->integrations.size() >= requiredOutputIonCount
-               && candidateScores->ionLabels.size() >= requiredOutputIonCount;
+        return candidateScores->integrations.size() >= requiredOutputIonCount;
     }
 
     int removeNonWritableCandidateScores(QVector<CandidateScores*> *candidateScoresPntrs) {
@@ -435,18 +851,20 @@ namespace {
         const QVector<CandidateScores*> &candidateScoresPntrs,
         const QString &suffix,
         const QString &outputFolderPath,
-        const MsReaderPointerAcc *msReaderPointerAcc
+        const QString &msDataFilePath
         ) {
 
         ERR_INIT
 
-        if (candidateScoresPntrs.isEmpty()
-            || msReaderPointerAcc == nullptr
-            || msReaderPointerAcc->ptr.isNull()) {
+        if (candidateScoresPntrs.isEmpty() || msDataFilePath.isEmpty()) {
             ERR_RETURN
         }
 
-        QString resultsFilePath = msReaderPointerAcc->ptr->filePath()
+        const auto featureValue = [](const CandidateScores *cs, Features feature) {
+            return cs->featuresArray.isEmpty() ? 0.0f : cs->featuresArray[feature];
+        };
+
+        QString resultsFilePath = msDataFilePath
                                   + S_GLOBAL_SETTINGS.DOT_RADIANT_DIA_FILE_EXTENSION
                                   + suffix;
 
@@ -505,23 +923,23 @@ namespace {
                 << cs->discriminantScore << '\t'
                 << cs->qValue << '\t'
                 << cs->classifierFold << '\t'
-                << cs->featuresArray[CosineSimSum100] << '\t'
-                << cs->featuresArray[CosineSimSum45] << '\t'
-                << cs->featuresArray[CosineSimSpectrumOverTimeCubed] << '\t'
-                << cs->featuresArray[CosineSim100MS1] << '\t'
+                << featureValue(cs, CosineSimSum100) << '\t'
+                << featureValue(cs, CosineSimSum45) << '\t'
+                << featureValue(cs, CosineSimSpectrumOverTimeCubed) << '\t'
+                << featureValue(cs, CosineSim100MS1) << '\t'
                 << cs->targetDecoyCandidatePair->iIM() << '\t'
                 << cs->imDriftTime << '\t'
                 << cs->ionMobilityIndex << '\t'
                 << cs->ionMobilityIndexStart << '\t'
                 << cs->ionMobilityIndexEnd << '\t'
-                << cs->featuresArray[IonMobilityDeltaAbs] << '\t'
-                << cs->featuresArray[Ms2IonMobilityWeightedDeltaAbs] << '\t'
-                << cs->featuresArray[Ms2IonMobilityApexDeltaAbsMean] << '\t'
-                << cs->featuresArray[Ms2IonMobilityMatchedIonFraction] << '\t'
-                << cs->featuresArray[Ms2IonMobilityRtApexAgreementFraction] << '\t'
+                << featureValue(cs, IonMobilityDeltaAbs) << '\t'
+                << featureValue(cs, Ms2IonMobilityWeightedDeltaAbs) << '\t'
+                << featureValue(cs, Ms2IonMobilityApexDeltaAbsMean) << '\t'
+                << featureValue(cs, Ms2IonMobilityMatchedIonFraction) << '\t'
+                << featureValue(cs, Ms2IonMobilityRtApexAgreementFraction) << '\t'
                 << cs->scanTime << '\t'
-                << cs->featuresArray[ScanTimeDeltaAbs] << '\t'
-                << cs->featuresArray[TotalIntensityLog] << '\t'
+                << featureValue(cs, ScanTimeDeltaAbs) << '\t'
+                << featureValue(cs, TotalIntensityLog) << '\t'
                 << cleanTsvField(cs->proteinGroup);
             const QVector<MS2Ion> &ms2Ions = cs->isDecoy
                 ? cs->targetDecoyCandidatePair->ms2IonsDecoy()
@@ -648,6 +1066,9 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
           && m_pythiaParameters.analysisScanTimeMax > m_pythiaParameters.analysisScanTimeMin;
     e = msReaderPointerAcc.openFile(msDataFilePath); ree;
 
+    const QString msFilePathForOutput = msReaderPointerAcc.ptr->filePath();
+    const bool includeIonMobilityForOutput = msReaderPointerAcc.ptr->hasIonMobility();
+
     if (hasAnalysisScanTimeRange) {
         e = msReaderPointerAcc.ptr->restrictScanTimeRange(
             static_cast<ScanTime>(m_pythiaParameters.analysisScanTimeMin),
@@ -743,6 +1164,12 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
         &targetCountBelowFDRThreshold
      ); ree;
 
+    m_targetDecoyCandidatePairScoretron.releaseScoringData();
+    msReaderPointerAcc.ptr->closeFile();
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+
     QVector<CandidateScores*> candidateScoresTargetsAndDecoys;
     e = PythiaDIAFFWorkflowSharedMethods::buildCandidateScoresPtrs(
         m_candidateScorePairs,
@@ -770,7 +1197,7 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
     bool usedDiscriminantFallback = false;
     e = applyNeuralNetClassifier(
             candidateScoresTargetsAndDecoys,
-            &msReaderPointerAcc,
+            msFilePathForOutput,
             S_GLOBAL_SETTINGS.NUMBER_OF_THE_BEAST,
             &candidateScoreClassifierPntrs,
             &usedDiscriminantFallback
@@ -821,6 +1248,9 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
              << "Pre Neural Net PSMs Count" << targetCountBelowFDRThreshold
              << "| Post Neural Net Count PSMs" << targetCountBelowFDRThresholdOnePercent;
 
+    const auto candidateFeatureValue = [](const CandidateScores *cs, Features feature) {
+        return cs->featuresArray.isEmpty() ? 0.0f : cs->featuresArray[feature];
+    };
     const bool candidateScoresSortedHiLo = postNeuralNetCompetition
         ? std::is_sorted(
             candidateScoreClassifierPntrs.begin(),
@@ -832,15 +1262,15 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
         ? std::is_sorted(
             candidateScoreClassifierPntrs.begin(),
             candidateScoreClassifierPntrs.end(),
-            [](const CandidateScores *l, const CandidateScores *r) {
+            [&candidateFeatureValue](const CandidateScores *l, const CandidateScores *r) {
                 if (MathUtils::tSame(l->discriminantScore, r->discriminantScore, S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
-                    if (MathUtils::tSame(l->featuresArray[CosineSimSum100], r->featuresArray[CosineSimSum100], S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
-                        if (MathUtils::tSame(l->featuresArray[CosineSimSpectrumOverTime], r->featuresArray[CosineSimSpectrumOverTime], S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
+                    if (MathUtils::tSame(candidateFeatureValue(l, CosineSimSum100), candidateFeatureValue(r, CosineSimSum100), S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
+                        if (MathUtils::tSame(candidateFeatureValue(l, CosineSimSpectrumOverTime), candidateFeatureValue(r, CosineSimSpectrumOverTime), S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
                             return l->isDecoy > r->isDecoy;
                         }
-                        return l->featuresArray[CosineSimSpectrumOverTime] > r->featuresArray[CosineSimSpectrumOverTime];
+                        return candidateFeatureValue(l, CosineSimSpectrumOverTime) > candidateFeatureValue(r, CosineSimSpectrumOverTime);
                     }
-                    return l->featuresArray[CosineSimSum100] > r->featuresArray[CosineSimSum100];
+                    return candidateFeatureValue(l, CosineSimSum100) > candidateFeatureValue(r, CosineSimSum100);
                 }
                 return l->discriminantScore > r->discriminantScore;
             })
@@ -886,7 +1316,8 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
             candidateScoreClassifierPntrs,
             m_pythiaParameters.shortReport,
             m_outputFolderPath,
-            &msReaderPointerAcc
+            msFilePathForOutput,
+            includeIonMobilityForOutput
             ); ree;
     }
 
@@ -966,7 +1397,8 @@ Err PythiaDIAFFWorkflow::mainAnalysis(
             uniqueMsScanInfos,
             m_weights,
             &m_targetDecoyPairPntrs,
-            &m_candidateScorePairs
+            &m_candidateScorePairs,
+            true
             ); ree
 
     qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "Targets scored" << et.restart() << "mSec";
@@ -1017,32 +1449,122 @@ namespace {
     }
 
     Err minMaxScaleScores(
-            const QVector<KarnnNNTarget> &karnnNNTargets,
-            QVector<KarnnNNTarget> *karnnNNTargetsNorm
+            QVector<KarnnNNTarget> *karnnNNTargets
             ) {
 
         ERR_INIT
 
-        e = ErrorUtils::isNotEmpty(karnnNNTargets); ree;
+        e = ErrorUtils::isNotEmpty(*karnnNNTargets); ree;
 
-        QVector<QVector<float>> vecs;
-        std::transform(
-                karnnNNTargets.begin(),
-                karnnNNTargets.end(),
-                std::back_inserter(vecs),
-                [](const KarnnNNTarget &kt){return kt.scoreVecNormalized;}
-                );
+        const int nRows = karnnNNTargets->size();
+        const int nCols = karnnNNTargets->first().scoreVecNormalized.size();
+        if (nCols <= 0) {
+            ERR_RETURN
+        }
 
-        Eigen::MatrixX<float> mat = EigenUtils::convertQVectorsToEigenMatrix(vecs);
-        EigenUtils::minMaxScaleMatrix(&mat);
-        const QVector<QVector<float>> vecsNorm = EigenUtils::convertEigenMatrixToQVectors(mat);
+        if (nRows < 4096) {
+            QVector<QVector<float>> vecs;
+            vecs.reserve(nRows);
+            for (const KarnnNNTarget &kt : *karnnNNTargets) {
+                vecs.push_back(kt.scoreVecNormalized);
+            }
+            Eigen::MatrixX<float> mat = EigenUtils::convertQVectorsToEigenMatrix(vecs);
+            EigenUtils::minMaxScaleMatrix(&mat);
+            const QVector<QVector<float>> vecsNorm = EigenUtils::convertEigenMatrixToQVectors(mat);
+            e = ErrorUtils::isEqual(vecsNorm.size(), nRows); ree;
+            for (int i = 0; i < nRows; ++i) {
+                (*karnnNNTargets)[i].scoreVecNormalized = vecsNorm.at(i);
+            }
+            ERR_RETURN
+        }
 
-        e = ErrorUtils::isEqual(vecsNorm.size(), karnnNNTargets.size()); ree;
+        const int chunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), nRows);
+        const int chunkSize = (nRows + chunks - 1) / chunks;
+        std::vector<std::vector<float>> chunkMins(
+            static_cast<size_t>(chunks),
+            std::vector<float>(static_cast<size_t>(nCols), std::numeric_limits<float>::infinity()));
+        std::vector<std::vector<float>> chunkMaxs(
+            static_cast<size_t>(chunks),
+            std::vector<float>(static_cast<size_t>(nCols), -std::numeric_limits<float>::infinity()));
+        std::vector<uint8_t> chunkHasNaN(static_cast<size_t>(chunks), 0);
 
-        for (int i = 0; i < vecsNorm.size(); i++) {
-            KarnnNNTarget ktNew = karnnNNTargets.at(i);
-            ktNew.scoreVecNormalized = vecsNorm.at(i);
-            karnnNNTargetsNorm->push_back(ktNew);
+        {
+            QVector<QFuture<void>> futures;
+            futures.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(nRows, start + chunkSize);
+                if (start >= end) break;
+                futures.push_back(QtConcurrent::run([karnnNNTargets, &chunkMins, &chunkMaxs, &chunkHasNaN, nCols, c, start, end]() {
+                    float *chunkMin = chunkMins[static_cast<size_t>(c)].data();
+                    float *chunkMax = chunkMaxs[static_cast<size_t>(c)].data();
+                    for (int row = start; row < end; ++row) {
+                        const float *values = karnnNNTargets->at(row).scoreVecNormalized.constData();
+                        for (int col = 0; col < nCols; ++col) {
+                            const float value = values[col];
+                            if (std::isnan(value)) {
+                                chunkHasNaN[static_cast<size_t>(c)] = 1;
+                                continue;
+                            }
+                            if (value < chunkMin[col]) chunkMin[col] = value;
+                            if (value > chunkMax[col]) chunkMax[col] = value;
+                        }
+                    }
+                }));
+            }
+            for (auto &future : futures) future.waitForFinished();
+        }
+
+        const bool hasNaN = std::any_of(chunkHasNaN.begin(), chunkHasNaN.end(), [](uint8_t value) { return value != 0; });
+        if (hasNaN) {
+            QVector<QVector<float>> vecs;
+            vecs.reserve(nRows);
+            for (const KarnnNNTarget &kt : *karnnNNTargets) {
+                vecs.push_back(kt.scoreVecNormalized);
+            }
+            Eigen::MatrixX<float> mat = EigenUtils::convertQVectorsToEigenMatrix(vecs);
+            EigenUtils::minMaxScaleMatrix(&mat);
+            const QVector<QVector<float>> vecsNorm = EigenUtils::convertEigenMatrixToQVectors(mat);
+            e = ErrorUtils::isEqual(vecsNorm.size(), nRows); ree;
+            for (int i = 0; i < nRows; ++i) {
+                (*karnnNNTargets)[i].scoreVecNormalized = vecsNorm.at(i);
+            }
+            ERR_RETURN
+        }
+
+        std::vector<float> minValues(static_cast<size_t>(nCols), std::numeric_limits<float>::infinity());
+        std::vector<float> minMaxDiffs(static_cast<size_t>(nCols), 1.0f);
+        for (int col = 0; col < nCols; ++col) {
+            float minValue = std::numeric_limits<float>::infinity();
+            float maxValue = -std::numeric_limits<float>::infinity();
+            for (int c = 0; c < chunks; ++c) {
+                minValue = std::min(minValue, chunkMins[static_cast<size_t>(c)][static_cast<size_t>(col)]);
+                maxValue = std::max(maxValue, chunkMaxs[static_cast<size_t>(c)][static_cast<size_t>(col)]);
+            }
+            minValues[static_cast<size_t>(col)] = minValue;
+            minMaxDiffs[static_cast<size_t>(col)] = std::max(maxValue - minValue, std::numeric_limits<float>::min());
+        }
+
+        {
+            QVector<QFuture<void>> futures;
+            futures.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(nRows, start + chunkSize);
+                if (start >= end) break;
+                futures.push_back(QtConcurrent::run([karnnNNTargets, &minValues, &minMaxDiffs, nCols, start, end]() {
+                    const float *minValue = minValues.data();
+                    const float *minMaxDiff = minMaxDiffs.data();
+                    for (int row = start; row < end; ++row) {
+                        float *values = (*karnnNNTargets)[row].scoreVecNormalized.data();
+                        for (int col = 0; col < nCols; ++col) {
+                            const float scaledValue = (values[col] - minValue[col]) / minMaxDiff[col];
+                            values[col] = std::isnan(scaledValue) ? 0.0f : scaledValue;
+                        }
+                    }
+                }));
+            }
+            for (auto &future : futures) future.waitForFinished();
         }
 
         ERR_RETURN
@@ -1061,16 +1583,37 @@ namespace {
             rrr(eValueError);
         }
 
-        QVector<QString> familyNames;
-        familyNames.reserve(karnnNNTargets.size());
+        const int n = karnnNNTargets.size();
+        QVector<QString> familyNames(n);
         for (const KarnnNNTarget &target : karnnNNTargets) {
             if (target.candidateScores == nullptr
                 || target.candidateScores->targetDecoyCandidatePair == nullptr) {
                 rrr(eValueError);
             }
+        }
 
-            familyNames.push_back(NeuralNetFamilyFolds::canonicalFamily(
-                target.candidateScores->targetDecoyCandidatePair->peptideStringWithMods()));
+        if (n < 4096) {
+            for (int row = 0; row < n; ++row) {
+                familyNames[row] = NeuralNetFamilyFolds::canonicalFamily(
+                    karnnNNTargets.at(row).candidateScores->targetDecoyCandidatePair->peptideStringWithMods());
+            }
+        } else {
+            const int chunks = std::min(n, ParallelUtils::globalThreadPoolThreadCount());
+            const int chunkSize = (n + chunks - 1) / chunks;
+            QVector<QFuture<void>> futures;
+            futures.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(n, start + chunkSize);
+                if (start >= end) break;
+                futures.push_back(QtConcurrent::run([&karnnNNTargets, &familyNames, start, end]() {
+                    for (int row = start; row < end; ++row) {
+                        familyNames[row] = NeuralNetFamilyFolds::canonicalFamily(
+                            karnnNNTargets.at(row).candidateScores->targetDecoyCandidatePair->peptideStringWithMods());
+                    }
+                }));
+            }
+            for (auto &future : futures) future.waitForFinished();
         }
 
         QVector<int> rowFolds;
@@ -1097,11 +1640,11 @@ namespace {
 
         e = ErrorUtils::isNotEmpty(candidateScoresTargetsAndDecoysFDRFiltered); ree;
 
-        QVector<KarnnNNTarget> karnnNNTargets;
-        karnnNNTargets.reserve(candidateScoresTargetsAndDecoysFDRFiltered.size());
-        for (int i = 0; i < candidateScoresTargetsAndDecoysFDRFiltered.size(); i++) {
+        const int n = candidateScoresTargetsAndDecoysFDRFiltered.size();
+        QVector<KarnnNNTarget> karnnNNTargets(n);
+        const auto buildTarget = [&candidateScoresTargetsAndDecoysFDRFiltered, &neuralNetFeatures, &karnnNNTargets](int i) {
             CandidateScores *cs = candidateScoresTargetsAndDecoysFDRFiltered.at(i);
-            KarnnNNTarget karnnNnTarget;
+            KarnnNNTarget &karnnNnTarget = karnnNNTargets[i];
             karnnNnTarget.candidateScores = cs;
 
 // #define WRITE_KARNNN_NORM_TO_FILE
@@ -1121,11 +1664,36 @@ namespace {
                 neuralNetFeatures,
                 &karnnNnTarget.scoreVecNormalized
                 );
+        };
 
-            karnnNNTargets.push_back(karnnNnTarget);
+        if (n < 4096) {
+            for (int i = 0; i < n; ++i) {
+                buildTarget(i);
+            }
+        } else {
+            const int chunks = std::min(n, ParallelUtils::globalThreadPoolThreadCount());
+            const int chunkSize = (n + chunks - 1) / chunks;
+            QVector<QFuture<void>> futures;
+            futures.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(n, start + chunkSize);
+                if (start >= end) break;
+                futures.push_back(QtConcurrent::run([&buildTarget, start, end]() {
+                    for (int i = start; i < end; ++i) {
+                        buildTarget(i);
+                    }
+                }));
+            }
+            for (auto &future : futures) future.waitForFinished();
         }
 
-        e = minMaxScaleScores(karnnNNTargets, karnnNNTargetsNorm); ree;
+        e = minMaxScaleScores(&karnnNNTargets); ree;
+
+        karnnNNTargetsNorm->reserve(karnnNNTargetsNorm->size() + n);
+        for (KarnnNNTarget &target : karnnNNTargets) {
+            karnnNNTargetsNorm->push_back(std::move(target));
+        }
 
         ERR_RETURN
     }
@@ -1200,50 +1768,85 @@ namespace {
         const int batchSize = std::min(batchSizeMin, std::max(1, static_cast<int>(trainingSize / 100.0)));
         qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "Batch Size:" << batchSize;
 
-        QVector<NeuralNetworkTrainingFoldInput> trainingFoldInputs(karnnNNTargetsNormTranched.size());
-    	inferenceKarnnVecs->resize(karnnNNTargetsNormTranched.size());
-
-    	for (int i = 0; i < karnnNNTargetsNormTranched.size(); i++) {
-            trainingFoldInputs[i].seed = useFoldSpecificSeeds
-                                             ? seed + i + 1
-                                             : S_GLOBAL_SETTINGS.NUMBER_OF_THE_BEAST;
-    		for (int j = 0; j < karnnNNTargetsNormTranched.size(); j++) {
-
-    			const QVector<KarnnNNTarget> &karnnNNTargetsNorm = karnnNNTargetsNormTranched.at(j);
-
-    			QVector<QVector<float>> xData;
-    			QVector<float> yData;
-
-    			if (i == j) {
-    				(*inferenceKarnnVecs)[i] = karnnNNTargetsNorm;
-    				continue;
-    			}
-
-    			for (const KarnnNNTarget &kt : karnnNNTargetsNorm) {
-    				xData.push_back(kt.scoreVecNormalized);
-    				yData.push_back(get_nn_decoy_label(kt));
-    			}
-
-                trainingFoldInputs[i].trainingVecs.first.append(xData);
-                trainingFoldInputs[i].trainingVecs.second.append(yData);
-    		}
-    	}
-
-// #define WRITENN_NORM
-#ifdef WRITENN_NORM
-        QFile file("nn_train_data.csv");
-        if (!file.open(QIODevice::WriteOnly)) {
-            rrr(eFileError)
+        const int numFolds = karnnNNTargetsNormTranched.size();
+        inferenceKarnnVecs->resize(numFolds);
+        for (int fold = 0; fold < numFolds; ++fold) {
+            (*inferenceKarnnVecs)[fold] = karnnNNTargetsNormTranched.at(fold);
         }
-        QDataStream out(&file);
-        out << xData;
-        out << yData;
-        file.close();
-#endif
 
         if (pythiaParameters.parallelNeuralNets) {
-            QVector<FDRCLassifierNeuralNet> foldClassifiers(trainingFoldInputs.size());
-            for (int fold = 0; fold < trainingFoldInputs.size(); ++fold) {
+            int inputSize = 0;
+            for (const QVector<KarnnNNTarget> &foldTargets : karnnNNTargetsNormTranched) {
+                if (!foldTargets.isEmpty()) {
+                    inputSize = foldTargets.first().scoreVecNormalized.size();
+                    break;
+                }
+            }
+            e = ErrorUtils::isAboveThreshold(
+                inputSize,
+                0,
+                ErrorUtilsParam::ExcludeThreshold); ree;
+            for (const QVector<KarnnNNTarget> &foldTargets : karnnNNTargetsNormTranched) {
+                for (const KarnnNNTarget &target : foldTargets) {
+                    e = ErrorUtils::isEqual(target.scoreVecNormalized.size(), inputSize); ree;
+                }
+            }
+
+            std::vector<std::vector<float>> foldXFlat(static_cast<size_t>(numFolds));
+            std::vector<std::vector<float>> foldYFlat(static_cast<size_t>(numFolds));
+            std::vector<int64_t> foldNumRows(static_cast<size_t>(numFolds), 0);
+            std::vector<int> foldSeeds(static_cast<size_t>(numFolds), S_GLOBAL_SETTINGS.NUMBER_OF_THE_BEAST);
+
+            for (int fold = 0; fold < numFolds; ++fold) {
+                foldSeeds[static_cast<size_t>(fold)] = useFoldSpecificSeeds
+                    ? seed + fold + 1
+                    : S_GLOBAL_SETTINGS.NUMBER_OF_THE_BEAST;
+                int64_t rows = 0;
+                for (int sourceFold = 0; sourceFold < numFolds; ++sourceFold) {
+                    if (fold != sourceFold) {
+                        rows += karnnNNTargetsNormTranched.at(sourceFold).size();
+                    }
+                }
+                e = ErrorUtils::isTrue(
+                    static_cast<std::uint64_t>(rows)
+                        <= std::numeric_limits<std::size_t>::max() / static_cast<std::size_t>(inputSize)
+                    ); ree;
+                foldNumRows[static_cast<size_t>(fold)] = rows;
+                foldXFlat[static_cast<size_t>(fold)].resize(
+                    static_cast<size_t>(rows) * static_cast<size_t>(inputSize));
+                foldYFlat[static_cast<size_t>(fold)].resize(static_cast<size_t>(rows));
+            }
+
+            QVector<QFuture<void>> prepFutures;
+            prepFutures.reserve(numFolds);
+            for (int fold = 0; fold < numFolds; ++fold) {
+                prepFutures.push_back(QtConcurrent::run([&, fold]() {
+                    float *xDst = foldXFlat[static_cast<size_t>(fold)].data();
+                    float *yDst = foldYFlat[static_cast<size_t>(fold)].data();
+                    int64_t writeRow = 0;
+                    for (int sourceFold = 0; sourceFold < numFolds; ++sourceFold) {
+                        if (fold == sourceFold) {
+                            continue;
+                        }
+                        const QVector<KarnnNNTarget> &sourceTargets
+                            = karnnNNTargetsNormTranched.at(sourceFold);
+                        for (const KarnnNNTarget &target : sourceTargets) {
+                            std::memcpy(
+                                xDst + writeRow * inputSize,
+                                target.scoreVecNormalized.constData(),
+                                static_cast<size_t>(inputSize) * sizeof(float));
+                            yDst[writeRow] = get_nn_decoy_label(target);
+                            ++writeRow;
+                        }
+                    }
+                }));
+            }
+            for (auto &future : prepFutures) {
+                future.waitForFinished();
+            }
+
+            QVector<FDRCLassifierNeuralNet> foldClassifiers(numFolds);
+            for (int fold = 0; fold < numFolds; ++fold) {
                 e = foldClassifiers[fold].init(
                         pythiaParameters.epochs,
                         pythiaParameters.neuralNetEnsembleSize,
@@ -1256,15 +1859,29 @@ namespace {
                         ); ree;
             }
 
-            QVector<NeuralNetworkEnsembleTrainingTask> tasks;
-            tasks.reserve(trainingFoldInputs.size() * pythiaParameters.neuralNetEnsembleSize);
-            for (int fold = 0; fold < trainingFoldInputs.size(); ++fold) {
+            struct FlatNeuralNetworkEnsembleTrainingTask {
+                const std::vector<float> *xFlat = nullptr;
+                const std::vector<float> *yFlat = nullptr;
+                int64_t numRows = 0;
+                int inputSize = 0;
+                const FDRCLassifierNeuralNet *classifier = nullptr;
+                int seed = S_GLOBAL_SETTINGS.NUMBER_OF_THE_BEAST;
+                int fold = -1;
+                int bag = -1;
+                int verbosity = 0;
+            };
+
+            QVector<FlatNeuralNetworkEnsembleTrainingTask> tasks;
+            tasks.reserve(numFolds * pythiaParameters.neuralNetEnsembleSize);
+            for (int fold = 0; fold < numFolds; ++fold) {
                 for (int bag = 0; bag < pythiaParameters.neuralNetEnsembleSize; ++bag) {
-                    NeuralNetworkEnsembleTrainingTask task;
-                    task.xData = &trainingFoldInputs[fold].trainingVecs.first;
-                    task.yData = &trainingFoldInputs[fold].trainingVecs.second;
+                    FlatNeuralNetworkEnsembleTrainingTask task;
+                    task.xFlat = &foldXFlat[static_cast<size_t>(fold)];
+                    task.yFlat = &foldYFlat[static_cast<size_t>(fold)];
+                    task.numRows = foldNumRows[static_cast<size_t>(fold)];
+                    task.inputSize = inputSize;
                     task.classifier = &foldClassifiers[fold];
-                    task.seed = trainingFoldInputs[fold].seed;
+                    task.seed = foldSeeds[static_cast<size_t>(fold)];
                     task.fold = fold;
                     task.bag = bag;
                     task.verbosity = pythiaParameters.verbosity;
@@ -1278,13 +1895,15 @@ namespace {
 
             QVector<QFuture<QPair<Err, CandidateClassifier *>>> futures;
             futures.reserve(tasks.size());
-            for (const NeuralNetworkEnsembleTrainingTask &task : tasks) {
+            for (const FlatNeuralNetworkEnsembleTrainingTask &task : tasks) {
                 futures.push_back(QtConcurrent::run(
                         &trainingPool,
                         [task]() {
-                            return task.classifier->trainSingleNeuralNet(
-                                    *task.xData,
-                                    *task.yData,
+                            return task.classifier->trainSingleNeuralNetFlat(
+                                    *task.xFlat,
+                                    *task.yFlat,
+                                    task.numRows,
+                                    task.inputSize,
                                     task.seed,
                                     task.bag,
                                     task.verbosity
@@ -1316,17 +1935,33 @@ namespace {
             }
         }
         else {
-			for (int i = 0; i < karnnNNTargetsNormTranched.size(); i++) {
-				const QPair<Err, FDRCLassifierNeuralNet> result = trainNeuralNetworkLogic(
+            QVector<NeuralNetworkTrainingFoldInput> trainingFoldInputs(numFolds);
+            for (int i = 0; i < numFolds; ++i) {
+                trainingFoldInputs[i].seed = useFoldSpecificSeeds
+                    ? seed + i + 1
+                    : S_GLOBAL_SETTINGS.NUMBER_OF_THE_BEAST;
+                for (int j = 0; j < numFolds; ++j) {
+                    if (i == j) {
+                        continue;
+                    }
+                    const QVector<KarnnNNTarget> &targets = karnnNNTargetsNormTranched.at(j);
+                    for (const KarnnNNTarget &target : targets) {
+                        trainingFoldInputs[i].trainingVecs.first.push_back(target.scoreVecNormalized);
+                        trainingFoldInputs[i].trainingVecs.second.push_back(get_nn_decoy_label(target));
+                    }
+                }
+            }
+            for (int i = 0; i < numFolds; ++i) {
+                const QPair<Err, FDRCLassifierNeuralNet> result = trainNeuralNetworkLogic(
                     trainingFoldInputs[i],
-					pythiaParameters,
-					batchSize
-					);
+                    pythiaParameters,
+                    batchSize
+                    );
 
-				e = result.first; ree;
-				fdrcLassifierNeuralNets->push_back(result.second);
-			}
-		}
+                e = result.first; ree;
+                fdrcLassifierNeuralNets->push_back(result.second);
+            }
+        }
 
         ERR_RETURN
     }
@@ -1341,17 +1976,36 @@ namespace {
 
         QVector<float> predictions;
 
-        QVector<QVector<float>> xData;
-        xData.reserve(karnnNNTargetsNorm.size());
-        QVector<float> yData;
-        yData.reserve(karnnNNTargetsNorm.size());
-        for (const KarnnNNTarget &kt : karnnNNTargetsNorm) {
-            xData.push_back(kt.scoreVecNormalized);
-            yData.push_back(get_nn_decoy_label(kt));
+        const int64_t numRows = karnnNNTargetsNorm.size();
+        const int inputSize = numRows > 0
+            ? karnnNNTargetsNorm.first().scoreVecNormalized.size()
+            : 0;
+        e = ErrorUtils::isAboveThreshold(
+            inputSize,
+            0,
+            ErrorUtilsParam::ExcludeThreshold); rree;
+        for (const KarnnNNTarget &target : karnnNNTargetsNorm) {
+            e = ErrorUtils::isEqual(target.scoreVecNormalized.size(), inputSize); rree;
         }
 
-        e = fdrcLassifierNeuralNet->predictBaggedClassifiers(
-            xData,
+        std::vector<float> xFlat(
+            static_cast<size_t>(numRows) * static_cast<size_t>(inputSize));
+        QVector<float> yData;
+        yData.resize(static_cast<int>(numRows));
+        for (int64_t row = 0; row < numRows; ++row) {
+            const KarnnNNTarget &target = karnnNNTargetsNorm.at(static_cast<int>(row));
+            const QVector<float> &features = target.scoreVecNormalized;
+            std::memcpy(
+                xFlat.data() + row * inputSize,
+                features.constData(),
+                static_cast<size_t>(inputSize) * sizeof(float));
+            yData[static_cast<int>(row)] = get_nn_decoy_label(target);
+        }
+
+        e = fdrcLassifierNeuralNet->predictBaggedClassifiersFlat(
+            xFlat,
+            numRows,
+            inputSize,
             &predictions
             ); rree;
 
@@ -1722,7 +2376,7 @@ Err PythiaDIAFFWorkflow::applyFragmentCompetition(QVector<CandidateScores*> *can
 
 Err PythiaDIAFFWorkflow::applyNeuralNetClassifier(
         const QVector<CandidateScores*> &candidateScoresTargetsAndDecoys,
-        const MsReaderPointerAcc *msReaderPointerAcc,
+        const QString &msDataFilePath,
         int seed,
         QVector<CandidateScores*> *candidateScoreClassifier,
         bool *usedDiscriminantFallback
@@ -1755,7 +2409,7 @@ Err PythiaDIAFFWorkflow::applyNeuralNetClassifier(
             candidateScoresTargetsAndDecoysNeuralNet,
             QStringLiteral(".scored_candidates.tsv"),
             m_outputFolderPath,
-            msReaderPointerAcc
+            msDataFilePath
             ); ree;
     }
 
@@ -1869,7 +2523,7 @@ Err PythiaDIAFFWorkflow::applyNeuralNetClassifier(
             candidateScoresTargetsAndDecoysNeuralNet,
             QStringLiteral(".nn_candidates.tsv"),
             m_outputFolderPath,
-            msReaderPointerAcc
+            msDataFilePath
             ); ree;
     }
 

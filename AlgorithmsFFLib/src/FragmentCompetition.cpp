@@ -1,11 +1,16 @@
 #include "FragmentCompetition.h"
 
 #include "CandidateScores.h"
+#include "ParallelUtils.h"
+
+#include <QtConcurrent/QtConcurrent>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <numeric>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -32,6 +37,9 @@ struct Candidate {
 };
 
 bool isNoPeakPlaceholder(const CandidateScores &scores) {
+    if (scores.scanNumber == -1 && scores.integrations.isEmpty() && scores.featuresArray.isEmpty()) {
+        return true;
+    }
     if (scores.scanNumber != -1 || !scores.integrations.isEmpty()
         || scores.featuresArray.size() != FeaturesSize
         || scores.featuresArray.at(CosineSimSum100) != 0.0f) {
@@ -147,61 +155,62 @@ bool winsTie(const Candidate &first, const Candidate &second) {
     return first.inputIndex < second.inputIndex;
 }
 
-void resolve(
-    std::vector<Candidate> &observed, int minimumSharedFragments,
-    std::vector<bool> *retained) {
+void resolveSingleChargeRange(
+    const std::vector<Candidate> &observed,
+    const std::vector<int> &bucketIndices,
+    const std::vector<int> &ordered,
+    int rangeStart,
+    int rangeEnd,
+    int minimumSharedFragments,
+    std::vector<uint8_t> *retained) {
     auto &keep = *retained;
-    const int count = static_cast<int>(observed.size());
-    std::vector<int> ordered(count), parents(count);
-    std::iota(ordered.begin(), ordered.end(), 0);
+    const int count = rangeEnd - rangeStart;
+    if (count < 2) return;
+    std::vector<int> parents(static_cast<std::size_t>(count));
     std::iota(parents.begin(), parents.end(), 0);
-    std::stable_sort(ordered.begin(), ordered.end(), [&observed](int left, int right) {
-        if (observed[left].charge != observed[right].charge) {
-            return observed[left].charge < observed[right].charge;
-        }
-        return observed[left].mass < observed[right].mass;
-    });
-    for (int position = 0; position < count; ++position) {
-        const int firstIndex = ordered[position];
-        const Candidate &first = observed[firstIndex];
+
+    for (int pos = 0; pos < count; ++pos) {
+        const int firstLocal = ordered[static_cast<std::size_t>(rangeStart + pos)];
+        const Candidate &first = observed[bucketIndices[static_cast<std::size_t>(firstLocal)]];
         const double maximumMass = first.mass / (1.0 - precursorTolerance);
-        for (int next = position + 1; next < count; ++next) {
-            const int secondIndex = ordered[next];
-            const Candidate &second = observed[secondIndex];
-            if (first.charge != second.charge || second.mass > maximumMass) break;
+        for (int next = pos + 1; next < count; ++next) {
+            const int secondLocal = ordered[static_cast<std::size_t>(rangeStart + next)];
+            const Candidate &second = observed[bucketIndices[static_cast<std::size_t>(secondLocal)]];
+            if (second.mass > maximumMass) break;
             if (std::abs(first.apex - second.apex)
                 > maximumApexWidthFraction * std::min(first.width, second.width)) continue;
             if (!shareEnoughFragments(first, second, minimumSharedFragments)) continue;
-            const int firstRoot = findRoot(firstIndex, &parents);
-            const int secondRoot = findRoot(secondIndex, &parents);
+            const int firstRoot = findRoot(pos, &parents);
+            const int secondRoot = findRoot(next, &parents);
             if (firstRoot != secondRoot) parents[secondRoot] = firstRoot;
         }
     }
 
-    // Linked lists avoid allocating a vector for every singleton component.
-    std::vector<int> heads(count, -1), nextMember(count, -1), groupSizes(count, 0);
-    for (int index = count - 1; index >= 0; --index) {
-        const int root = findRoot(index, &parents);
-        nextMember[index] = heads[root];
-        heads[root] = index;
-        ++groupSizes[root];
+    std::vector<int> heads(static_cast<std::size_t>(count), -1);
+    std::vector<int> nextMember(static_cast<std::size_t>(count), -1);
+    std::vector<int> groupSizes(static_cast<std::size_t>(count), 0);
+    for (int idx = count - 1; idx >= 0; --idx) {
+        const int root = findRoot(idx, &parents);
+        nextMember[static_cast<std::size_t>(idx)] = heads[static_cast<std::size_t>(root)];
+        heads[static_cast<std::size_t>(root)] = idx;
+        ++groupSizes[static_cast<std::size_t>(root)];
     }
     for (int root = 0; root < count; ++root) {
-        if (groupSizes[root] < 2) continue;
+        if (groupSizes[static_cast<std::size_t>(root)] < 2) continue;
         int winner = -1;
         double bestEvidence = 0.0;
-        for (int index = heads[root]; index >= 0; index = nextMember[index]) {
-            const Candidate &candidate = observed[index];
-            keep[candidate.inputIndex] = false;
+        for (int idx = heads[static_cast<std::size_t>(root)]; idx >= 0; idx = nextMember[static_cast<std::size_t>(idx)]) {
+            const int origLocal = ordered[static_cast<std::size_t>(rangeStart + idx)];
+            const Candidate &candidate = observed[bucketIndices[static_cast<std::size_t>(origLocal)]];
+            keep[candidate.inputIndex] = 0;
             double evidence = 0.0;
             for (int ion = 0; ion < ionCount; ++ion) {
                 if (!candidate.supported[ion]) continue;
                 bool shared = false;
-                for (int other = heads[root]; other >= 0 && !shared; other = nextMember[other]) {
-                    if (other == index) continue;
-                    // Any searched fragment in another member prevents uniqueness,
-                    // even if that other member has no support for that fragment.
-                    for (double mz : observed[other].searched) {
+                for (int other = heads[static_cast<std::size_t>(root)]; other >= 0 && !shared; other = nextMember[static_cast<std::size_t>(other)]) {
+                    if (other == idx) continue;
+                    const int otherOrigLocal = ordered[static_cast<std::size_t>(rangeStart + other)];
+                    for (double mz : observed[bucketIndices[static_cast<std::size_t>(otherOrigLocal)]].searched) {
                         if (std::isfinite(mz) && mz > 0.0
                             && fragmentsMatch(candidate.searched[ion], mz)) {
                             shared = true;
@@ -212,14 +221,110 @@ void resolve(
                 if (!shared) evidence += candidate.weighted[ion];
             }
             if (winner < 0 || evidence > bestEvidence
-                || (evidence == bestEvidence && winsTie(candidate, observed[winner]))) {
-                winner = index;
+                || (evidence == bestEvidence && winsTie(candidate, observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + winner)])]]))) {
+                winner = idx;
                 bestEvidence = evidence;
             }
         }
-        if (winner >= 0 && bestEvidence > 0.0) keep[observed[winner].inputIndex] = true;
+        if (winner >= 0 && bestEvidence > 0.0) {
+            keep[observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + winner)])]].inputIndex] = 1;
+        }
+    }
+}
+
+void resolveSingleCharge(
+    const std::vector<Candidate> &observed,
+    const std::vector<int> &bucketIndices,
+    int minimumSharedFragments,
+    std::vector<uint8_t> *retained) {
+    const int count = static_cast<int>(bucketIndices.size());
+    if (count < 2) return;
+    std::vector<int> ordered(static_cast<std::size_t>(count));
+    std::iota(ordered.begin(), ordered.end(), 0);
+    if (count >= 65536) {
+        ParallelUtils::parallelSort(ordered.begin(), ordered.end(), [&](int left, int right) {
+            const double ml = observed[bucketIndices[static_cast<std::size_t>(left)]].mass;
+            const double mr = observed[bucketIndices[static_cast<std::size_t>(right)]].mass;
+            return (ml < mr) || (ml == mr && left < right);
+        });
+    } else {
+        std::stable_sort(ordered.begin(), ordered.end(), [&](int left, int right) {
+            return observed[bucketIndices[static_cast<std::size_t>(left)]].mass
+                 < observed[bucketIndices[static_cast<std::size_t>(right)]].mass;
+        });
     }
 
+    if (count < 32768) {
+        resolveSingleChargeRange(observed, bucketIndices, ordered, 0, count, minimumSharedFragments, retained);
+        return;
+    }
+
+    const int maxTasks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), 32);
+    const int targetChunk = std::max(4096, (count + maxTasks - 1) / maxTasks);
+    std::vector<std::pair<int, int>> ranges;
+    int rStart = 0;
+    while (rStart < count) {
+        int probe = std::min(count, rStart + targetChunk);
+        while (probe < count) {
+            const double prevMass = observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(probe - 1)])]].mass;
+            const double curMass = observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(probe)])]].mass;
+            if (curMass > prevMass / (1.0 - precursorTolerance)) {
+                break;
+            }
+            ++probe;
+        }
+        ranges.emplace_back(rStart, probe);
+        rStart = probe;
+    }
+
+    if (ranges.size() <= 1) {
+        resolveSingleChargeRange(observed, bucketIndices, ordered, 0, count, minimumSharedFragments, retained);
+        return;
+    }
+
+    QVector<QFuture<void>> futs;
+    futs.reserve(static_cast<int>(ranges.size()));
+    for (const auto &rg : ranges) {
+        futs.push_back(QtConcurrent::run([&observed, &bucketIndices, &ordered, rg, minimumSharedFragments, retained]() {
+            resolveSingleChargeRange(observed, bucketIndices, ordered, rg.first, rg.second, minimumSharedFragments, retained);
+        }));
+    }
+    for (auto &f : futs) f.waitForFinished();
+}
+
+void resolve(
+    std::vector<Candidate> &observed, int minimumSharedFragments,
+    std::vector<uint8_t> *retained) {
+    const int count = static_cast<int>(observed.size());
+    if (count < 2) return;
+
+    std::unordered_map<int, std::vector<int>> chargeBuckets;
+    for (int idx = 0; idx < count; ++idx) {
+        chargeBuckets[static_cast<int>(observed[idx].charge)].push_back(idx);
+    }
+
+    const bool hasLargeChargeBucket = std::any_of(
+        chargeBuckets.begin(), chargeBuckets.end(), [](const auto &entry) {
+            return entry.second.size() >= 32768;
+        });
+    if (hasLargeChargeBucket || chargeBuckets.size() <= 1 || count < 4096) {
+        for (const auto &entry : chargeBuckets) {
+            resolveSingleCharge(observed, entry.second, minimumSharedFragments, retained);
+        }
+        return;
+    }
+
+    QVector<QFuture<void>> futures;
+    futures.reserve(static_cast<int>(chargeBuckets.size()));
+    for (const auto &entry : chargeBuckets) {
+        const std::vector<int> *bucketPtr = &entry.second;
+        futures.push_back(QtConcurrent::run([&observed, bucketPtr, minimumSharedFragments, retained]() {
+            resolveSingleCharge(observed, *bucketPtr, minimumSharedFragments, retained);
+        }));
+    }
+    for (auto &f : futures) {
+        f.waitForFinished();
+    }
 }
 
 bool readCandidate(
@@ -265,7 +370,7 @@ Error::Err FragmentCompetition::retainEvidence(
         if (!readEvidence(evidence.at(index), index, &candidate)) return Error::eValueError;
         observed.push_back(std::move(candidate));
     }
-    std::vector<bool> keep(evidence.size(), true);
+    std::vector<uint8_t> keep(evidence.size(), 1);
     resolve(observed, minimumSharedFragments, &keep);
     QVector<int> output;
     output.reserve(evidence.size());
@@ -285,26 +390,82 @@ Error::Err FragmentCompetition::removeCompetingCandidates(
     if (!enabled || candidates->isEmpty()) return Error::eNoError;
     if (minimumSharedFragments < 2 || minimumSharedFragments > ionCount)
         return Error::eValueError;
+    const int n = candidates->size();
     std::vector<Candidate> observed;
-    std::vector<bool> keep(candidates->size(), true);
-    for (int input = 0; input < candidates->size(); ++input) {
-        const CandidateScores *scores = candidates->at(input);
-        if (scores == nullptr) {
-            keep[input] = false;
-            continue;
+    std::vector<uint8_t> keep(n, 1);
+
+    if (n < 4096) {
+        observed.reserve(n);
+        for (int input = 0; input < n; ++input) {
+            const CandidateScores *scores = candidates->at(input);
+            if (scores == nullptr) {
+                keep[input] = 0;
+                continue;
+            }
+            if (isNoPeakPlaceholder(*scores)) continue;
+            Candidate candidate;
+            if (!readCandidate(*scores, input, tieBreakMetric, &candidate)) {
+                qWarning() << "Invalid candidate for fragment competition at row" << input;
+                return Error::eValueError;
+            }
+            observed.push_back(std::move(candidate));
         }
-        if (isNoPeakPlaceholder(*scores)) continue;
-        Candidate candidate;
-        if (!readCandidate(*scores, input, tieBreakMetric, &candidate)) {
-            qWarning() << "Invalid candidate for fragment competition at row" << input;
-            return Error::eValueError;
+    } else {
+        const int chunks = std::min(n, ParallelUtils::globalThreadPoolThreadCount());
+        const int chunkSize = (n + chunks - 1) / chunks;
+        struct ChunkOut {
+            std::vector<Candidate> items;
+            int invalidRow = -1;
+        };
+        std::vector<ChunkOut> chunkOuts(static_cast<std::size_t>(chunks));
+        QVector<QFuture<void>> futures;
+        futures.reserve(chunks);
+        for (int c = 0; c < chunks; ++c) {
+            const int start = c * chunkSize;
+            const int end = std::min(n, start + chunkSize);
+            if (start >= end) break;
+            futures.push_back(QtConcurrent::run([candidates, &keep, &chunkOuts, tieBreakMetric, c, start, end]() {
+                ChunkOut &out = chunkOuts[static_cast<std::size_t>(c)];
+                out.items.reserve(static_cast<std::size_t>(end - start));
+                for (int input = start; input < end; ++input) {
+                    const CandidateScores *scores = candidates->at(input);
+                    if (scores == nullptr) {
+                        keep[input] = 0;
+                        continue;
+                    }
+                    if (isNoPeakPlaceholder(*scores)) continue;
+                    Candidate candidate;
+                    if (!readCandidate(*scores, input, tieBreakMetric, &candidate)) {
+                        out.invalidRow = input;
+                        return;
+                    }
+                    out.items.push_back(std::move(candidate));
+                }
+            }));
         }
-        observed.push_back(std::move(candidate));
+        for (auto &f : futures) {
+            f.waitForFinished();
+        }
+        std::size_t totalObserved = 0;
+        for (const ChunkOut &out : chunkOuts) {
+            if (out.invalidRow >= 0) {
+                qWarning() << "Invalid candidate for fragment competition at row" << out.invalidRow;
+                return Error::eValueError;
+            }
+            totalObserved += out.items.size();
+        }
+        observed.reserve(totalObserved);
+        for (ChunkOut &out : chunkOuts) {
+            for (Candidate &cand : out.items) {
+                observed.push_back(std::move(cand));
+            }
+        }
     }
+
     resolve(observed, minimumSharedFragments, &keep);
     QVector<CandidateScores*> retained;
-    retained.reserve(candidates->size());
-    for (int index = 0; index < candidates->size(); ++index) {
+    retained.reserve(n);
+    for (int index = 0; index < n; ++index) {
         if (keep[index]) retained.push_back(candidates->at(index));
     }
     *candidates = std::move(retained);

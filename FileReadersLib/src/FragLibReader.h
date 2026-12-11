@@ -6,6 +6,7 @@
 #define PYTHIADIACPP_FRAGLIBREADER_H
 
 #include <utility>
+#include <QVector>
 
 #include "Error.h"
 #include "ErrorUtils.h"
@@ -28,6 +29,12 @@ public:
             const QString &fragLibFilePath,
             bool useAlternativeDecoys,
             QList<FragLibReaderRow> *fragLibReaderRows
+    );
+
+    static Err getFragLibReaderRows(
+            const QString &fragLibFilePath,
+            bool useAlternativeDecoys,
+            QVector<FragLibReaderRow> *fragLibReaderRows
     );
 
 };

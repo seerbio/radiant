@@ -81,7 +81,9 @@ namespace {
 
         constexpr double cosineSimSumMS1Min = 0.9;
         const auto terminatorLogic = [cosineSimSumMS1Min](const CandidateScores *cs){
-            return cs->featuresArray[CosineSim100MS1] <= cosineSimSumMS1Min;
+            const float cosineSim100MS1 = cs->featuresArray.isEmpty()
+                ? 0.0f : cs->featuresArray[CosineSim100MS1];
+            return cosineSim100MS1 <= cosineSimSumMS1Min;
         };
 
         const auto terminator = std::remove_if(
@@ -353,13 +355,8 @@ Err MsCalibratomaticSettertron::buildCalibration(MsCalibratomatic *msCalibratoma
                 MSLevelEnum::MS1
                 ); ree;
 
-            // e = recalibrateMzVals(
-            //         MSLevelEnum::MS1,
-            //         m_targetDecoyCandidatePairScoretron->diaTargetFrames(),
-            //         m_targetDecoyCandidatePairScoretron->ms1ScanNumberVsScanPoints()
-            //         ); ree;
-
-            e = m_targetDecoyCandidatePairScoretron->reloadTurboXICMS1(); ree;
+            // MS1 scan points are not recalibrated here, so their TurboXIC
+            // index does not need to be rebuilt after updating the coefficients.
 
             break;
         }

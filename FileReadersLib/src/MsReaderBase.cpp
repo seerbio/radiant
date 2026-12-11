@@ -165,19 +165,21 @@ Err MsReaderBase::getScanPoints(
 
     scanPoints->clear();
 
-    for (auto it = m_scanPoints.begin(); it != m_scanPoints.end(); it++) {
-
+    auto itInfo = m_msScanInfo.constBegin();
+    const auto endInfo = m_msScanInfo.constEnd();
+    for (auto it = m_scanPoints.begin(); it != m_scanPoints.end(); ++it) {
         const ScanNumber scanNumber = it.key();
-        const ScanPoints &scanPointsVec = it.value();
-
-        MsScanInfo msScanInfo;
-        e = getMsScanInfo(scanNumber, &msScanInfo); ree
-
-        if (msScanInfo.msLevel != msLevel) {
+        while (itInfo != endInfo && itInfo.key() < scanNumber) {
+            ++itInfo;
+        }
+        if (itInfo == endInfo || itInfo.key() != scanNumber) {
+            e = ErrorUtils::contains(scanNumber, m_msScanInfo); ree;
+        }
+        if (itInfo.value().msLevel != msLevel) {
             continue;
         }
 
-        scanPoints->insert(scanNumber, scanPointsVec);
+        scanPoints->insert(scanNumber, it.value());
     }
 
     ERR_RETURN;
@@ -190,19 +192,21 @@ Err MsReaderBase::getScanPoints(
 
     ERR_INIT
 
-    for (auto it = m_scanPoints.begin(); it != m_scanPoints.end(); it++) {
-
+    auto itInfo = m_msScanInfo.constBegin();
+    const auto endInfo = m_msScanInfo.constEnd();
+    for (auto it = m_scanPoints.begin(); it != m_scanPoints.end(); ++it) {
         const ScanNumber scanNumber = it.key();
-        ScanPoints *scanPointsVec = &it.value();
-
-        MsScanInfo msScanInfo;
-        e = getMsScanInfo(scanNumber, &msScanInfo); ree
-
-        if (msScanInfo.msLevel != msLevel) {
+        while (itInfo != endInfo && itInfo.key() < scanNumber) {
+            ++itInfo;
+        }
+        if (itInfo == endInfo || itInfo.key() != scanNumber) {
+            e = ErrorUtils::contains(scanNumber, m_msScanInfo); ree;
+        }
+        if (itInfo.value().msLevel != msLevel) {
             continue;
         }
 
-        scanPoints->insert(scanNumber, scanPointsVec);
+        scanPoints->insert(scanNumber, &it.value());
     }
 
     ERR_RETURN;
@@ -227,17 +231,23 @@ Err MsReaderBase::collateMS2MzTargetFrames(
     e = ErrorUtils::isNotEmpty(m_scanPoints); ree;
 //    e = ErrorUtils::isTrue(isDIA()); ree;
 
-    const int msLevel = 2;
-    const QMap<ScanNumber, MsScanInfo> tandemScanInfos = getMsScanInfos(msLevel);
+    constexpr int msLevel = 2;
+    auto itPoints = m_scanPoints.begin();
+    const auto endPoints = m_scanPoints.end();
+    for (auto itInfo = m_msScanInfo.constBegin(); itInfo != m_msScanInfo.constEnd(); ++itInfo) {
+        const MsScanInfo &msScanInfo = itInfo.value();
+        if (msScanInfo.msLevel != msLevel) {
+            continue;
+        }
 
-    for (auto it = tandemScanInfos.begin(); it != tandemScanInfos.end(); it++) {
-
-        const ScanNumber scanNumber = it.key();
-        const MsScanInfo msScanInfo = it.value();
-
-        QPair<Err, ScanPoints*> scanPointsResult = getScanPoints(scanNumber);
-        e = scanPointsResult.first; ree;
-        (*diaTargetFrame)[msScanInfo.targetKey()].insert(scanNumber, scanPointsResult.second);
+        const ScanNumber scanNumber = itInfo.key();
+        while (itPoints != endPoints && itPoints.key() < scanNumber) {
+            ++itPoints;
+        }
+        if (itPoints == endPoints || itPoints.key() != scanNumber) {
+            e = ErrorUtils::contains(scanNumber, m_scanPoints); ree;
+        }
+        (*diaTargetFrame)[msScanInfo.targetKey()].insert(scanNumber, &itPoints.value());
     }
 
     qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "DIA Target Frames Count:" << diaTargetFrame->size();
@@ -542,36 +552,40 @@ Err MsReaderBase::printFileInfo() {
     m_mzMs1Min = m_mzMs2Min = std::numeric_limits<float>::max();
     m_mzMs1Max = m_mzMs2Max = -1.0f;
 
-    int ms1ScanSize = -1;
-    int ms2ScanSize = -1;
-    int msLevel = 1;
+    int ms1ScanSize = 0;
+    int ms2ScanSize = 0;
+    QSet<MzTargetKey> uniqueTargetKeys;
 
-    {
-        const QMap<ScanNumber, MsScanInfo> ms1Scans = getMsScanInfos(msLevel);
-        ms1ScanSize = ms1Scans.size();
-
-        for (const MsScanInfo &msScanInfo : ms1Scans) {
-            const ScanPoints &scanPoints = m_scanPoints.value(msScanInfo.scanNumber);
-            // Lazy readers have scan metadata before they materialize points.
-            if (scanPoints.isEmpty()) continue;
-            m_mzMs1Min = std::min(m_mzMs1Min, scanPoints.front().x());
-            m_mzMs1Max = std::max(m_mzMs1Max, scanPoints.back().x());
+    auto itPts = m_scanPoints.constBegin();
+    const auto ptsEnd = m_scanPoints.constEnd();
+    for (auto itInfo = m_msScanInfo.constBegin(), infoEnd = m_msScanInfo.constEnd();
+         itInfo != infoEnd; ++itInfo) {
+        const ScanNumber scanNum = itInfo.key();
+        const MsScanInfo &msScanInfo = itInfo.value();
+        while (itPts != ptsEnd && itPts.key() < scanNum) {
+            ++itPts;
         }
+        const ScanPoints *ptsPtr = (itPts != ptsEnd && itPts.key() == scanNum) ? &itPts.value() : nullptr;
 
-        const QMap<ScanNumber, MsScanInfo> ms2Scans = getMsScanInfos(++msLevel);
-        ms2ScanSize = ms2Scans.size();
-
-        for (const MsScanInfo &msScanInfo : ms2Scans) {
-            const ScanPoints &scanPoints = m_scanPoints.value(msScanInfo.scanNumber);
-            if (scanPoints.isEmpty()) continue;
-            m_mzMs2Min = std::min(m_mzMs2Min, scanPoints.front().x());
-            m_mzMs2Max = std::max(m_mzMs2Max, scanPoints.back().x());
+        if (msScanInfo.msLevel == 1) {
+            ++ms1ScanSize;
+            if (ptsPtr != nullptr && !ptsPtr->isEmpty()) {
+                m_mzMs1Min = std::min(m_mzMs1Min, ptsPtr->front().x());
+                m_mzMs1Max = std::max(m_mzMs1Max, ptsPtr->back().x());
+            }
+        } else if (msScanInfo.msLevel == 2) {
+            ++ms2ScanSize;
+            uniqueTargetKeys.insert(msScanInfo.targetKey());
+            if (ptsPtr != nullptr && !ptsPtr->isEmpty()) {
+                m_mzMs2Min = std::min(m_mzMs2Min, ptsPtr->front().x());
+                m_mzMs2Max = std::max(m_mzMs2Max, ptsPtr->back().x());
+            }
         }
     }
 
-    const QVector<MsScanInfo> uniqueTandemScanInfos = getUniqueTandemMsScanInfos();
-    const int meanFrameScanCount = uniqueTandemScanInfos.isEmpty() ? 0
-        : static_cast<int>(std::round(static_cast<float>(ms2ScanSize) / uniqueTandemScanInfos.size()));
+    const int uniqueWindowCount = uniqueTargetKeys.size();
+    const int meanFrameScanCount = uniqueWindowCount == 0 ? 0
+        : static_cast<int>(std::round(static_cast<float>(ms2ScanSize) / uniqueWindowCount));
 
     qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MsData FilePath" << m_filePath;
     if (m_mzMs1Min <= m_mzMs1Max) {
@@ -586,7 +600,7 @@ Err MsReaderBase::printFileInfo() {
         qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MS2 Scan Range unavailable (no materialized points)";
     }
     qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MS2 Scan Count" << ms2ScanSize;
-    qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MS2 Target Window Count" << uniqueTandemScanInfos.size();
+    qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MS2 Target Window Count" << uniqueWindowCount;
     qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "MS2 Target Window Mean Scan Count" << meanFrameScanCount;
     qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed()) << "File is DIA" << isDIA();
 

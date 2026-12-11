@@ -17,6 +17,7 @@ namespace PythiaParameterReaderConstants {
 
     const QString kGeneral = QStringLiteral("General");
     const QString kThreadCount = QStringLiteral("threadCount");
+    const QString kMaxScoringWindowsInFlight = QStringLiteral("maxScoringWindowsInFlight");
     const QString kVerbosity = QStringLiteral("verbosity");
     const QString kWriteRadiantDIA = QStringLiteral("writeRadiantDIA");
     const QString kWriteFullCandidateDebug = QStringLiteral("writeFullCandidateDebug");
@@ -175,6 +176,8 @@ Err PythiaParameterReader::buildPythiaParameters(
     const auto generalNode = parser[kGeneral.toStdString()];
     pythiaParameters->threadCount = generalNode[kThreadCount.toStdString()].value_or(0);
     if (pythiaParameters->threadCount <= 0) pythiaParameters->threadCount = ParallelUtils::numberOfAvailableSystemProcessors();
+    pythiaParameters->maxScoringWindowsInFlight
+        = generalNode[kMaxScoringWindowsInFlight.toStdString()].value_or(0);
     pythiaParameters->verbosity = parser[kGeneral.toStdString()][kVerbosity.toStdString()].value_or(0);
     pythiaParameters->useLazyLoading = parser[kGeneral.toStdString()][kUseLazyLoading.toStdString()].value_or(false);
     if (const auto imHandlingMode

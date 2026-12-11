@@ -9,12 +9,15 @@
 #include "FileReadersLib_Exports.h"
 #include "ParquetReader.h"
 
+#include <cstdint>
+
 using namespace Error;
 
 namespace FragLibReaderNamespace {
 
     const QString FRAG_LIB_FF_SUFFIX = QStringLiteral("fragLibFF");
     const QString FRAG_LIB_TSV_FF_SUFFIX = QStringLiteral("tsv");
+    const QString FRAG_LIB_PARQUET_SUFFIX = QStringLiteral("parquet");
     const QString SPEC_LIB_CSV_FF_SUFFIX = QStringLiteral("speclib");
 
     const QString PEP_SEQ_CHRG_KEY = QStringLiteral("peptideSequenceChargeKey");
@@ -53,6 +56,7 @@ struct FILEREADERSLIB_EXPORTS FragLibReaderRow : public ParquetReaderInputBase {
     double iM = -1.0;
     int precursorCharge = -1; //TODO include charge as column in fragLib files.
     QString proteinGroups;
+    int8_t sequenceValidated = 0; // 0 = unknown, 1 = valid, -1 = invalid
 
     QMap<QString, QVariant> map() override {
 
@@ -76,6 +80,8 @@ struct FILEREADERSLIB_EXPORTS FragLibReaderRow : public ParquetReaderInputBase {
         using namespace FragLibReaderNamespace;
 
         ERR_INIT
+
+        sequenceValidated = 0;
 
         const QMap<QString, QVariant> &dataMap = row.dataMap();
         const bool allKeysPresent = ParquetReaderInputBase::checkIfExpectedKeysArePresent(

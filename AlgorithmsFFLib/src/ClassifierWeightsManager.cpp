@@ -149,6 +149,7 @@ namespace {
         const QVector<QVector<float>*> &decoys,
         const Eigen::VectorX<float> &matTargetsSumMean,
         const Eigen::VectorX<float> &matDecoysSumMean,
+        int trancheCountOverride,
         QVector<ParallelLogicInput> *parallelLogicInputs
         ) {
 
@@ -158,9 +159,11 @@ namespace {
         e = ErrorUtils::isEqual(targets.size(), decoys.size()); ree;
         e = ErrorUtils::isEqual(targets.front()->size(), decoys.front()->size()); ree;
 
-        // Keep target/decoy grouping identical and derive it from the configured
-        // worker budget so matching inputs and budgets have matching reductions.
-        const int threadCount = ParallelUtils::globalThreadPoolThreadCount();
+        // Keep target/decoy grouping identical. Workflow LDA can override this
+        // count to make covariance reductions invariant to worker thread count.
+        const int threadCount = trancheCountOverride > 0
+            ? trancheCountOverride
+            : ParallelUtils::globalThreadPoolThreadCount();
 
         QVector<QVector<QVector<float>*>> targetsTranched;
         e = ParallelUtils::trancheVectorForParallelization(
@@ -199,14 +202,59 @@ Err ClassifierWeightsManager::buildDataClassifier2(
         QVector<float> *b
 ) {
 
+    return buildDataClassifier2(targets, decoys, A, b, -1);
+}
+
+Err ClassifierWeightsManager::buildDataClassifier2(
+        const QVector<QVector<float>*> &targets,
+        const QVector<QVector<float>*> &decoys,
+        QVector<QVector<float>> *A,
+        QVector<float> *b,
+        int trancheCountOverride
+) {
+
     ERR_INIT
 
     e = ErrorUtils::isNotEmpty(targets); ree;
     e = ErrorUtils::isEqual(targets.size(), decoys.size()); ree;
     e = ErrorUtils::isEqual(targets.front()->size(), decoys.front()->size()); ree;
 
-    const Eigen::MatrixX<float> matTargets = EigenUtils::convertQVectorsToEigenMatrix(targets);
-    const Eigen::MatrixX<float> matDecoys = EigenUtils::convertQVectorsToEigenMatrix(decoys);
+    const int rows = targets.size();
+    const int cols = targets.front()->size();
+
+    Eigen::MatrixX<float> matTargets(rows, cols);
+    Eigen::MatrixX<float> matDecoys(rows, cols);
+    if (rows >= 8192) {
+        const int chunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), rows);
+        const int chunkSize = (rows + chunks - 1) / chunks;
+        QVector<QFuture<void>> futs;
+        futs.reserve(chunks);
+        for (int c = 0; c < chunks; ++c) {
+            const int start = c * chunkSize;
+            const int end = std::min(rows, start + chunkSize);
+            if (start >= end) break;
+            futs.push_back(QtConcurrent::run([&targets, &decoys, &matTargets, &matDecoys, cols, start, end]() {
+                for (int i = start; i < end; ++i) {
+                    const float *tSrc = targets.at(i)->constData();
+                    const float *dSrc = decoys.at(i)->constData();
+                    for (int j = 0; j < cols; ++j) {
+                        matTargets.coeffRef(i, j) = tSrc[j];
+                        matDecoys.coeffRef(i, j) = dSrc[j];
+                    }
+                }
+            }));
+        }
+        for (auto &f : futs) f.waitForFinished();
+    } else {
+        for (int i = 0; i < rows; ++i) {
+            const float *tSrc = targets.at(i)->constData();
+            const float *dSrc = decoys.at(i)->constData();
+            for (int j = 0; j < cols; ++j) {
+                matTargets.coeffRef(i, j) = tSrc[j];
+                matDecoys.coeffRef(i, j) = dSrc[j];
+            }
+        }
+    }
 
     const Eigen::VectorX<float> matTargetsSum = matTargets.colwise().sum();
     const Eigen::VectorX<float> matDecoysSum = matDecoys.colwise().sum();
@@ -219,9 +267,6 @@ Err ClassifierWeightsManager::buildDataClassifier2(
     const Eigen::VectorX<float> meanMat = subtractionMatSum / matTargets.rows();
 
     *b = EigenUtils::convertEigenVectorToQVector(meanMat);
-
-    const int rows = targets.size();
-    const int cols = targets.front()->size();
 
     Eigen::MatrixX<float> matA(cols, cols);
     matA.setZero();
@@ -238,6 +283,7 @@ Err ClassifierWeightsManager::buildDataClassifier2(
         decoys,
         matTargetsSumMean,
         matDecoysSumMean,
+        trancheCountOverride,
         &parallelLogicInputs
         ); ree;
 
