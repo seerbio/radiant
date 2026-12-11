@@ -426,14 +426,6 @@ Err TargetDecoyCandidatePairScoretron2::init(
 
             m_turboXICMS1 = new TurboXIC();
             e = m_turboXICMS1->init(m_msFrameMS1->frameIndexVsScanPoints()); ree;
-
-            // TurboXIC owns the MS1 intensity index for this non-IM path.
-            for (ScanPoints *scanPoints : ms1FramePtrs) {
-                if (scanPoints != nullptr) {
-                    scanPoints->clear();
-                    scanPoints->squeeze();
-                }
-            }
         }
     } else {
         if (msReaderPointerAcc->useLazyLoading()) {
