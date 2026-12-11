@@ -2750,6 +2750,8 @@ void PythiaDIAFFWorkflow::filterDecoysOrNot(QVector<CandidateScores*> *candidate
 
         int counter = 0;
         int decoyCounter = 0;
+        int keepCount = 0;
+        constexpr double fdrThreshold = 0.5;
         for (const CandidateScores *candidateScores : *candidateScoreClassifierPntrs) {
 
             counter++;
@@ -2757,15 +2759,12 @@ void PythiaDIAFFWorkflow::filterDecoysOrNot(QVector<CandidateScores*> *candidate
                 decoyCounter++;
             }
 
-            if (
-                constexpr double fdrThreshold = 0.5;
-                decoyCounter / static_cast<double>(counter) >= fdrThreshold
-                ) {
-                break;
+            if (decoyCounter / static_cast<double>(counter) < fdrThreshold) {
+                keepCount = counter;
             }
         }
 
-        candidateScoreClassifierPntrs->resize(counter);
+        candidateScoreClassifierPntrs->resize(keepCount);
     }
 }
 
