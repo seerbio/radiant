@@ -11,6 +11,7 @@
 #include "FileReadersLib_Exports.h"
 #include "FragLibReaderRow.h"
 #include "PeptideStringWithMods.h"
+#include "ParallelUtils.h"
 #include "Readers.h"
 #include "SpecLibStructures.h"
 
