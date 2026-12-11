@@ -15,8 +15,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cstring>
 #include <iostream>
+#include <string_view>
 #include <vector>
 #include <QDebug>
 #include <QFileInfo>
@@ -80,6 +82,110 @@ static float scanTimeToSeconds(float scanTime, const QString &unitName) {
     return scanTime;
 }
 
+static bool containsCaseInsensitiveAscii(std::string_view haystack, std::string_view needle) {
+    if (needle.size() > haystack.size()) {
+        return false;
+    }
+    auto it = std::search(
+        haystack.begin(), haystack.end(),
+        needle.begin(), needle.end(),
+        [](char a, char b) {
+            const char la = (a >= 'A' && a <= 'Z') ? static_cast<char>(a + ('a' - 'A')) : a;
+            const char lb = (b >= 'A' && b <= 'Z') ? static_cast<char>(b + ('a' - 'A')) : b;
+            return la == lb;
+        });
+    return it != haystack.end();
+}
+
+static float scanTimeToSecondsSv(float scanTime, std::string_view unitName) {
+    if (containsCaseInsensitiveAscii(unitName, "millisecond")) {
+        return scanTime / 1000.0f;
+    }
+    if (containsCaseInsensitiveAscii(unitName, "minute")) {
+        return scanTime * 60.0f;
+    }
+    return scanTime;
+}
+
+static std::string_view extractXmlAttr(std::string_view line, std::string_view attrName) {
+    size_t pos = 0;
+    while (pos < line.size()) {
+        const size_t found = line.find(attrName, pos);
+        if (found == std::string_view::npos) {
+            return {};
+        }
+        if (found > 0) {
+            const unsigned char prev = static_cast<unsigned char>(line[found - 1]);
+            if (prev > 0x20u && prev != '<') {
+                pos = found + attrName.size();
+                continue;
+            }
+        }
+        size_t after = found + attrName.size();
+        while (after < line.size() && static_cast<unsigned char>(line[after]) <= 0x20u) {
+            ++after;
+        }
+        if (after >= line.size() || line[after] != '=') {
+            pos = after;
+            continue;
+        }
+        ++after;
+        while (after < line.size() && static_cast<unsigned char>(line[after]) <= 0x20u) {
+            ++after;
+        }
+        if (after >= line.size()) {
+            return {};
+        }
+        const char quote = line[after];
+        if (quote != '"' && quote != '\'') {
+            pos = after;
+            continue;
+        }
+        ++after;
+        const size_t endQ = line.find(quote, after);
+        if (endQ == std::string_view::npos) {
+            return {};
+        }
+        return line.substr(after, endQ - after);
+    }
+    return {};
+}
+
+static bool parseIntSv(std::string_view sv, int *out) {
+    while (!sv.empty() && static_cast<unsigned char>(sv.front()) <= 0x20u) sv.remove_prefix(1);
+    while (!sv.empty() && static_cast<unsigned char>(sv.back()) <= 0x20u) sv.remove_suffix(1);
+    if (sv.empty()) {
+        return false;
+    }
+    int val = 0;
+    const auto res = std::from_chars(sv.data(), sv.data() + sv.size(), val);
+    if (res.ec == std::errc{} && res.ptr == sv.data() + sv.size()) {
+        *out = val;
+        return true;
+    }
+    bool ok = false;
+    const int qv = QString::fromLatin1(sv.data(), static_cast<int>(sv.size())).toInt(&ok);
+    if (ok) *out = qv;
+    return ok;
+}
+
+static bool parseFloatSv(std::string_view sv, float *out) {
+    while (!sv.empty() && static_cast<unsigned char>(sv.front()) <= 0x20u) sv.remove_prefix(1);
+    while (!sv.empty() && static_cast<unsigned char>(sv.back()) <= 0x20u) sv.remove_suffix(1);
+    if (sv.empty()) {
+        return false;
+    }
+    float val = 0.0f;
+    const auto res = std::from_chars(sv.data(), sv.data() + sv.size(), val);
+    if (res.ec == std::errc{} && res.ptr == sv.data() + sv.size()) {
+        *out = val;
+        return true;
+    }
+    bool ok = false;
+    const float qv = QString::fromLatin1(sv.data(), static_cast<int>(sv.size())).toFloat(&ok);
+    if (ok) *out = qv;
+    return ok;
+}
 
 enum TYPES {
     FLOAT32 = 0,
@@ -436,85 +542,79 @@ namespace {
                 continue;
             }
 
-            QString str = QString::fromLatin1(linePtr, static_cast<int>(lineLen));
+            const std::string_view lineSv(linePtr, lineLen);
 
-            if (str.contains(spectrumElementName)) {
-                e = processSpectrumKey(str, &msScanInfoLocal.scanNumber); rree;
+            if (lineSv.find("<spectrum ") != std::string_view::npos) {
+                const std::string_view idxSv = extractXmlAttr(lineSv, "index");
+                int idxVal = -1;
+                if (parseIntSv(idxSv, &idxVal)) {
+                    msScanInfoLocal.scanNumber = idxVal + 1;
+                } else {
+                    QString str = QString::fromLatin1(linePtr, static_cast<int>(lineLen));
+                    e = processSpectrumKey(str, &msScanInfoLocal.scanNumber); rree;
+                }
             }
-            else if (str.contains(MS_LEVEL)) {
-                QMap<QString, QString> attributes = parseAttributes(str);
-                e = ErrorUtils::toInt(
-                    attributes.value("value"),
-                    &msScanInfoLocal.msLevel
-                ); rree;
+            else if (lineSv.find("MS:1000511") != std::string_view::npos) {
+                if (!parseIntSv(extractXmlAttr(lineSv, "value"), &msScanInfoLocal.msLevel)) {
+                    e = eValueError; rree;
+                }
             }
-            else if (str.contains(SCAN_START_TIME)) {
-                QMap<QString, QString> attributes = parseAttributes(str);
-
-                e = ErrorUtils::toFloat(
-                    attributes.value("value"),
-                    &msScanInfoLocal.scanTime
-                ); rree
-
-                msScanInfoLocal.scanTime = scanTimeToSeconds(
+            else if (lineSv.find("MS:1000016") != std::string_view::npos) {
+                if (!parseFloatSv(extractXmlAttr(lineSv, "value"), &msScanInfoLocal.scanTime)) {
+                    e = eValueError; rree;
+                }
+                msScanInfoLocal.scanTime = scanTimeToSecondsSv(
                     msScanInfoLocal.scanTime,
-                    attributes.value("unitName")
+                    extractXmlAttr(lineSv, "unitName")
                 );
             }
-            else if (str.contains(PRECURSOR_TARGET_MZ)) {
-                QMap<QString, QString> attributes = parseAttributes(str);
-                e = ErrorUtils::toFloat(
-                    attributes.value("value"),
-                    &msScanInfoLocal.precursorTargetMz
-                ); rree;
+            else if (lineSv.find("MS:1000827") != std::string_view::npos) {
+                if (!parseFloatSv(extractXmlAttr(lineSv, "value"), &msScanInfoLocal.precursorTargetMz)) {
+                    e = eValueError; rree;
+                }
             }
-            else if (str.contains(PRECURSOR_LOWER_WINDOW_OFFSET)) {
-                QMap<QString, QString> attributes = parseAttributes(str);
-                e = ErrorUtils::toFloat(
-                    attributes.value("value"),
-                    &msScanInfoLocal.isoWindowLower
-                ); rree;
+            else if (lineSv.find("MS:1000828") != std::string_view::npos) {
+                if (!parseFloatSv(extractXmlAttr(lineSv, "value"), &msScanInfoLocal.isoWindowLower)) {
+                    e = eValueError; rree;
+                }
             }
-            else if (str.contains(PRECURSOR_UPPER_WINDOW_OFFSET)) {
-                QMap<QString, QString> attributes = parseAttributes(str);
-                e = ErrorUtils::toFloat(
-                    attributes.value("value"),
-                    &msScanInfoLocal.isoWindowUpper
-                ); rree;
+            else if (lineSv.find("MS:1000829") != std::string_view::npos) {
+                if (!parseFloatSv(extractXmlAttr(lineSv, "value"), &msScanInfoLocal.isoWindowUpper)) {
+                    e = eValueError; rree;
+                }
             }
-            else if (str.contains(COLLISION_ENERGY)) {
-                QMap<QString, QString> attributes = parseAttributes(str);
-                e = ErrorUtils::toFloat(
-                    attributes.value("value"),
-                    &msScanInfoLocal.collisionEnergy
-                ); rree;
+            else if (lineSv.find("MS:1000045") != std::string_view::npos) {
+                if (!parseFloatSv(extractXmlAttr(lineSv, "value"), &msScanInfoLocal.collisionEnergy)) {
+                    e = eValueError; rree;
+                }
             }
-            else if (str.contains(BIT64_FLOAT)) {
+            else if (lineSv.find("MS:1000523") != std::string_view::npos) {
                 type = TYPES::FLOAT64;
             }
-            else if (str.contains(BIT32_FLOAT)) {
+            else if (lineSv.find("MS:1000521") != std::string_view::npos) {
                 type = TYPES::FLOAT32;
             }
-            else if (str.contains(ZLIB_COMPRESSION)) {
+            else if (lineSv.find("MS:1000574") != std::string_view::npos) {
                 compression = COMPRESSION::ZLIB;
             }
-            else if (str.contains(NO_COMPRESSION)) {
+            else if (lineSv.find("MS:1000576") != std::string_view::npos) {
                 compression = COMPRESSION::NO_COMPRESS;
             }
-            else if (str.contains(MZ_ARRAY)) {
+            else if (lineSv.find("MS:1000514") != std::string_view::npos) {
                 spectrumType = SPECTRUM_TYPE::MZ_ARR;
             }
-            else if (str.contains(INTENSITY_ARRAY)) {
+            else if (lineSv.find("MS:1000515") != std::string_view::npos) {
                 spectrumType = SPECTRUM_TYPE::INTENSITY_ARR;
             }
-            else if (str.contains(binaryElementName)) {
+            else if (lineSv.find("<binary>") != std::string_view::npos) {
+                QString str = QString::fromLatin1(linePtr, static_cast<int>(lineLen));
                 str = str.replace(binaryElementName, "");
                 str = str.replace(binaryElementEndName, "");
                 const std::string elementText = str.toStdString();
                 const QByteArray binaryData = QByteArray::fromBase64(QByteArray::fromStdString(elementText));
                 decodeBinaryPayload(binaryData);
             }
-            else if (str.contains(spectrumElementEndName)) {
+            else if (lineSv.find("</spectrum") != std::string_view::npos) {
 
                 const int mzCount = mzIsFloat ? mzValuesFloat.size() : mzValues.size();
                 const int intCount = intensityIsFloat ? intensityValuesFloat.size() : intensityValues.size();
