@@ -2310,7 +2310,6 @@ namespace {
     }
 
     Err setCosineSimilarityMetrics(
-        const TargetDecoyCandidatePair *targetDecoyCandidatePair,
         const QVector<MS2Ion> &ms2IonsPassed,
         const BestCorrelationResult& bestCorrelationResult,
         int topNMS2Ions,
@@ -2322,11 +2321,7 @@ namespace {
         //TODO add kldiv and pearsons corr.
 
         e = ErrorUtils::isTrue(bestCorrelationResult.matBlockTrimmedIntensity.size() > 0); ree;
-        QVector<MS2Ion> ms2IonsTheo = !targetDecoyCandidatePair->isDecoy()
-                                    ? ms2IonsPassed
-                                    : (candidateScores->isDecoy
-                                        ? targetDecoyCandidatePair->ms2IonsDecoy()
-                                        : targetDecoyCandidatePair->ms2IonsTarget());
+        QVector<MS2Ion> ms2IonsTheo = ms2IonsPassed;
 
     	ms2IonsTheo.resize(std::min(ms2IonsTheo.size(), topNMS2Ions));
 
@@ -2494,7 +2489,7 @@ namespace {
 
     Err setFoundMs2Ions(
         const QVector<BestCorrelationResult> &bestCorrelationResults,
-        const QVector<MS2Ion> &ms2IonsPassed,
+        const QVector<MS2Ion> &ms2Ions,
         int topNMS2Ions,
         MsFrame *msFrameMzTarget,
         CandidateScores *candidateScores
@@ -2530,13 +2525,6 @@ namespace {
             mzMeanValsFound.push_back(colMzNonZero.mean());
             stdMeanValsFound.push_back(static_cast<float>(EigenUtils::calculateStDevOfVector(colMzNonZero)));
         }
-
-        QVector<MS2Ion> ms2IonsFallback;
-        const QVector<MS2Ion> &ms2Ions = !candidateScores->targetDecoyCandidatePair->isDecoy()
-                                       ? ms2IonsPassed
-                                       : (ms2IonsFallback = (candidateScores->isDecoy
-                                           ? candidateScores->targetDecoyCandidatePair->ms2IonsDecoy()
-                                           : candidateScores->targetDecoyCandidatePair->ms2IonsTarget()));
 
         int foundB = 0;
         int foundY = 0;
@@ -2999,7 +2987,6 @@ Err CandidateScorertron::setCandidateScores(
     e = setAminoAcidFrequencies(candidateScores); ree;
 
     e = setCosineSimilarityMetrics(
-        targetDecoyCandidatePair,
         ms2Ions,
         bestCorrelationResult,
         m_topNMS2Ions,
@@ -3893,7 +3880,7 @@ namespace {
 
 }//namespace
 Err CandidateScorertron::setFullTheoMs2IonsScores(
-    const QVector<MS2Ion> &ms2IonsPassed,
+    const QVector<MS2Ion> &ms2Ions,
     CandidateScores *candidateScores
     ) const {
 
@@ -3903,12 +3890,15 @@ Err CandidateScorertron::setFullTheoMs2IonsScores(
     const QVector<QPointF> sortedScanPoints = d_ptr->sortedScanPoints(
         candidateScores->scanNumber, *scanPoints);
 
-    QVector<MS2Ion> ms2IonsFallback;
-    const QVector<MS2Ion> &ms2IonsTheoritical = !candidateScores->targetDecoyCandidatePair->isDecoy()
-                                     ? ms2IonsPassed
-                                     : (ms2IonsFallback = (candidateScores->isDecoy
-                                         ? candidateScores->targetDecoyCandidatePair->ms2IonsDecoy()
-                                         : candidateScores->targetDecoyCandidatePair->ms2IonsTarget()));
+    const QVector<MS2Ion> &ms2IonsTheoritical = ms2Ions;
+
+    constexpr int ionLabelsSize = 12;
+    candidateScores->ionLabels.resize(ionLabelsSize);
+    for (const MS2Ion &msi : ms2IonsTheoritical) {
+        if (msi.rank >= ionLabelsSize) continue;
+        e = ErrorUtils::isIndexInRange(candidateScores->ionLabels, msi.rank); ree;
+        candidateScores->ionLabels[msi.rank] = msi.ionLabel;
+    }
 
     QVector<QPair<QPointF, MS2Ion>> foundPointVsMS2Ions;
     e = extractFullTheoreticalPointsFromScan(
