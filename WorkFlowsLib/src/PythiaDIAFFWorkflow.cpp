@@ -2093,10 +2093,10 @@ namespace {
         const double logDecoyMedian = std::log(decoyMedian);
         const double denominator = logDecoyMedian - logCutoff;
 
-        e = ErrorUtils::isFalse(MathUtils::tZero(denominator)); rree;
-
-        const double m = 1.0 / denominator;
-        const double b = -logCutoff / denominator;
+        // Guard against score inversion or exp() overflow when high-purity MBR
+        // libraries have fdrCutoff >= decoyMedian (denominator <= 0).
+        const double m = (denominator > 1e-4) ? (1.0 / denominator) : 1.0;
+        const double b = (denominator > 1e-4) ? (-logCutoff / denominator) : (-logCutoff);
 
         // 4. Apply linear transformation to predictions:
         //
@@ -2118,8 +2118,8 @@ namespace {
             }
 
             double logScore = std::log(prediction);
-            double transformedLogScore = m * logScore + b;
-            normPredictions[i] = std::exp(transformedLogScore);
+            double transformedLogScore = std::min(m * logScore + b, 80.0);
+            normPredictions[i] = static_cast<float>(std::exp(transformedLogScore));
         }
 
         return {e, normPredictions};
