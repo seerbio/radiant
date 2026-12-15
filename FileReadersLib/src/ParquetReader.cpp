@@ -125,7 +125,9 @@ namespace {
 
         ArrowBuilderType arraybuilder;
         ARROW_RETURN_NOT_OK(arraybuilder.Reserve(static_cast<int64_t>(vec.size())));
-        ARROW_RETURN_NOT_OK(arraybuilder.AppendValues(&(vec[0]), vec.size()));
+        if (!vec.empty()) {
+            ARROW_RETURN_NOT_OK(arraybuilder.AppendValues(&(vec[0]), vec.size()));
+        }
         ARROW_ASSIGN_OR_RAISE(*output, arraybuilder.Finish());
 
         return st;
