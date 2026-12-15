@@ -113,7 +113,7 @@ private:
 
     Err applyNeuralNetClassifier(
         const QVector<CandidateScores*> &candidateScoresTargetsAndDecoys,
-        const MsReaderPointerAcc *msReaderPointerAcc,
+        const QString &msDataFilePath,
         int seed,
         QVector<CandidateScores*> *candidateScoreClassifier,
         bool *usedDiscriminantFallback
@@ -157,7 +157,7 @@ private:
 
     QVector<float> m_weights;
 
-    QList<FragLibReaderRow> m_fragLibReaderRows;
+    QVector<FragLibReaderRow> m_fragLibReaderRows;
 
     QVector<Features> m_calibratomaticFeatures;
     QVector<Features> m_ppmOptimizationFeatures;

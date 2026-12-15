@@ -12,8 +12,26 @@
 #include "SqlUtils.h"
 
 #include <QFileInfo>
+#include <cstdint>
+#include <string>
+#include <vector>
 
 using namespace Error;
+
+struct FILEREADERSLIB_EXPORTS ParquetTypedColumn {
+    enum class Kind {
+        Int64,
+        Float32,
+        Float64,
+        Utf8
+    };
+    QString name;
+    Kind kind = Kind::Float32;
+    std::vector<std::int64_t> int64Vals;
+    std::vector<float> floatVals;
+    std::vector<double> doubleVals;
+    std::vector<std::string> stringVals;
+};
 
 struct FILEREADERSLIB_EXPORTS ParquetReaderInputBase {
 
@@ -157,6 +175,7 @@ public:
             const QVector<T> &paraquetReaderInputBaseDerivedStruct
             ) {
         QVector<QSharedPointer<ParquetReaderInputBase>> ptrs;
+        ptrs.reserve(paraquetReaderInputBaseDerivedStruct.size());
         for (const T &tr : paraquetReaderInputBaseDerivedStruct) {
             QSharedPointer<ParquetReaderInputBase> ptr(new T(tr));
             ptrs.push_back(ptr);
@@ -553,6 +572,11 @@ public:
     Err writeDataToParquet(
             const QString &outputFilePath,
             const QVector<QSharedPointer<ParquetReaderInputBase>> &rowsToWrite
+            );
+
+    static Err writeTypedColumns(
+            std::vector<ParquetTypedColumn> *columns,
+            const QString &outputFilePath
             );
 
     /**

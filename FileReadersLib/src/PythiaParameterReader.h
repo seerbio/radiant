@@ -17,6 +17,7 @@ namespace PythiaParameterReaderConstants {
 
     extern const QString FILEREADERSLIB_EXPORTS kGeneral;
     extern const QString FILEREADERSLIB_EXPORTS kThreadCount;
+    extern const QString FILEREADERSLIB_EXPORTS kMaxScoringWindowsInFlight;
     extern const QString FILEREADERSLIB_EXPORTS kVerbosity;
     extern const QString FILEREADERSLIB_EXPORTS kWriteRadiantDIA;
     extern const QString FILEREADERSLIB_EXPORTS kWriteFullCandidateDebug;
@@ -124,6 +125,7 @@ struct PythiaParameters{
 
     //[General]
     int threadCount = 8;
+    int maxScoringWindowsInFlight = 0; // 0 = threadCount, -1 = unbounded.
     int verbosity = 0;
     bool writeRadiantDIA = true;
     bool writeFullCandidateDebug = false;
@@ -206,6 +208,13 @@ struct PythiaParameters{
 
     [[nodiscard]] bool isValid() const {
 
+        if (maxScoringWindowsInFlight < -1) {
+            print();
+            qDebug() << maxScoringWindowsInFlight
+                     << PythiaParameterReaderConstants::kMaxScoringWindowsInFlight;
+            return false;
+        }
+
         if (chargeStateMin > chargeStateMax) {
             print();
             qDebug()
@@ -287,6 +296,8 @@ struct PythiaParameters{
 
         qDebug() << qPrintable("***") << PythiaParameterReaderConstants::kGeneral << qPrintable("***");
         qDebug() << qPrintable(PythiaParameterReaderConstants::kThreadCount) << threadCount;
+        qDebug() << qPrintable(PythiaParameterReaderConstants::kMaxScoringWindowsInFlight)
+                 << maxScoringWindowsInFlight;
         qDebug() << qPrintable(PythiaParameterReaderConstants:: kVerbosity) << verbosity;
         qDebug() << qPrintable(PythiaParameterReaderConstants:: kWriteRadiantDIA) << writeRadiantDIA;
         qDebug() << qPrintable(PythiaParameterReaderConstants:: kWriteFullCandidateDebug) << writeFullCandidateDebug;

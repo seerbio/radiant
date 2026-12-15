@@ -92,7 +92,7 @@ Err XICPeakManager:: getXIC(
     const float mzMin = mzVal - massTol;
     const float mzMax = mzVal + massTol;
 
-    *xicPoints = m_turboXic->extractPointsXIC(mzMin, mzMax);
+    m_turboXic->extractPointsXIC(mzMin, mzMax, xicPoints);
 
     ERR_RETURN
 }
@@ -103,7 +103,7 @@ Err XICPeakManager::getXIC(
     e = ErrorUtils::isTrue(m_isInit); ree;
     e = ErrorUtils::isAboveThreshold(mzVal, 0.0f, ErrorUtilsParam::ExcludeThreshold); ree;
     const float massTol = MathUtils::calculatePPM(mzVal, m_ppmTolerance);
-    *xicPoints = m_turboXic->extractPointsXIC(
-        mzVal - massTol, mzVal + massTol, frameMin, frameMax, false);
+    m_turboXic->extractPointsXIC(
+        mzVal - massTol, mzVal + massTol, frameMin, frameMax, false, xicPoints);
     ERR_RETURN
 }

@@ -89,6 +89,12 @@ public:
             float mzMax
     ) const;
 
+    void extractPointsXIC(
+            float mzMin,
+            float mzMax,
+            XICPoints *xicPoints
+    ) const;
+
     // Preserves the unbounded query's point order while restricting scans.
     XICPoints extractPointsXIC(
             float mzMin,
@@ -96,6 +102,15 @@ public:
             ScanNumber scanNumberMin,
             ScanNumber scanNumberMax,
             bool includeEndpoints = true
+    ) const;
+
+    void extractPointsXIC(
+            float mzMin,
+            float mzMax,
+            ScanNumber scanNumberMin,
+            ScanNumber scanNumberMax,
+            bool includeEndpoints,
+            XICPoints *xicPoints
     ) const;
 
     /**

@@ -7,17 +7,18 @@ namespace MzMLChunkSizing {
 // Retain the old overlap size as a conservative minimum useful chunk size.
 constexpr qint64 minimumChunkBytes = 1024 * 500;
 
-inline int chunkCount(qint64 fileSize) {
+inline int chunkCount(qint64 fileSize, int oversubscription = 1) {
     // File size and the configured pool budget fully determine partitioning.
     const qint64 usefulChunks = std::max<qint64>(1, fileSize / minimumChunkBytes);
-    return static_cast<int>(std::min<qint64>(
-        usefulChunks, ParallelUtils::globalThreadPoolThreadCount()));
+    const qint64 targetChunks = static_cast<qint64>(std::max(1, oversubscription))
+                              * ParallelUtils::globalThreadPoolThreadCount();
+    return static_cast<int>(std::min<qint64>(usefulChunks, targetChunks));
 }
 
-inline QVector<QPair<size_t, size_t>> ranges(const char *data, size_t fileSize) {
+inline QVector<QPair<size_t, size_t>> ranges(const char *data, size_t fileSize, int oversubscription = 1) {
     QVector<QPair<size_t, size_t>> result;
     if (fileSize == 0) return result;
-    const int count = chunkCount(static_cast<qint64>(fileSize));
+    const int count = chunkCount(static_cast<qint64>(fileSize), oversubscription);
     const size_t nominalSize = fileSize / count;
     size_t start = 0;
     // Match the same literal prefix as both line-oriented readers. Supporting

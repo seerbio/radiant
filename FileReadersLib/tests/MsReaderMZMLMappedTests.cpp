@@ -6,6 +6,8 @@
 #include "FastaReader.h"
 
 #include <QString>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QtTest/QtTest>
 #include <QXmlStreamReader>
 
@@ -23,6 +25,7 @@ public:
 private Q_SLOTS:
 
     static void openFileTest();
+    static void wrappedBinaryPayloadTest();
     static void troubleShoot();
 
 };
@@ -67,6 +70,32 @@ void MsReaderMZMLMappedTests::openFileTest() {
     // QCOMPARE(int(scanPoints.last().y()), 2646);
     // QCOMPARE(scanPoints.size(), 2092);
 
+}
+
+void MsReaderMZMLMappedTests::wrappedBinaryPayloadTest() {
+    const QString fixturePath = QDir(qApp->applicationDirPath()).filePath("1min.mzML");
+    QFile fixture(fixturePath);
+    QVERIFY2(fixture.open(QIODevice::ReadOnly), qPrintable(fixture.errorString()));
+    QByteArray mzML = fixture.readAll();
+    fixture.close();
+
+    const int binaryStart = mzML.indexOf("<binary>");
+    QVERIFY(binaryStart >= 0);
+    mzML.insert(binaryStart + 8, '\n');
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString wrappedPath = tempDir.filePath("wrapped.mzML");
+    QFile wrappedFile(wrappedPath);
+    QVERIFY(wrappedFile.open(QIODevice::WriteOnly));
+    QCOMPARE(wrappedFile.write(mzML), qint64(mzML.size()));
+    wrappedFile.close();
+
+    MsReaderMzMLMapped reader;
+    QCOMPARE(reader.openFile(wrappedPath), eNoError);
+    const auto scanPoints = reader.getScanPoints(1);
+    QCOMPARE(scanPoints.first, eNoError);
+    QVERIFY(!scanPoints.second->isEmpty());
 }
 
 //TODO make more tests.

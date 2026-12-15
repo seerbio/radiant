@@ -16,10 +16,13 @@
 #include <QMutex>
 #include <QMutexLocker>
 
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <random>
+#include <vector>
 
 #include "ParallelUtils.h"
 
@@ -112,8 +115,30 @@ public:
             bool shuffleEachEpoch
     );
 
+    bool trainCandidateClassifierFlat(
+            const float *xFlat,
+            const float *yFlat,
+            int64_t numRows,
+            int inputSize,
+            int epochsMax,
+            int batchSize,
+            double learningRate,
+            float focalLossGamma,
+            int seed,
+            double nodeFraction,
+            int verbosity,
+            bool shuffleEachEpoch
+    );
+
     bool predict(
             const QVector<QVector<float>> &xData,
+            QVector<float> *predictions
+    );
+
+    bool predictFlat(
+            const float *xFlat,
+            int64_t numRows,
+            int inputSize,
             QVector<float> *predictions
     );
 
@@ -139,6 +164,10 @@ namespace {
             const QVector<QVector<float>> &xData,
             const QVector<float> &yData
             ) {
+
+        if (xData.isEmpty() || yData.isEmpty()) {
+            return false;
+        }
 
         const bool xyDataIsSameSize = xData.size() == yData.size();
 
@@ -216,12 +245,6 @@ bool CandidateClassifier::Private::trainCandidateClassifier(
         ) {
 
     m_isTrained = false;
-    omp_set_num_threads(1);
-    torch::set_num_threads(1);
-
-    torch::data::DataLoaderOptions options;
-    options.enforce_ordering(true);
-
     const bool dataInputIsValid = checkIfInputsAreValid(
             xData,
             yData
@@ -232,8 +255,56 @@ bool CandidateClassifier::Private::trainCandidateClassifier(
         return false;
     }
 
-    const int input_size = xData.front().size();
-    const int nodes = std::max(static_cast<int>(xData.front().size() * nodeFraction), 1);
+    const int inputSize = xData.front().size();
+    std::vector<float> flatData;
+    flatData.reserve(static_cast<std::size_t>(xData.size())
+                     * static_cast<std::size_t>(inputSize));
+    for (const QVector<float> &innerVec : xData) {
+        flatData.insert(flatData.end(), innerVec.begin(), innerVec.end());
+    }
+    const std::vector<float> yFlat(yData.begin(), yData.end());
+
+    return trainCandidateClassifierFlat(
+        flatData.data(),
+        yFlat.data(),
+        static_cast<int64_t>(xData.size()),
+        inputSize,
+        epochsMax,
+        batchSize,
+        learningRate,
+        focalLossGamma,
+        seed,
+        nodeFraction,
+        verbosity,
+        shuffleEachEpoch
+        );
+}
+
+bool CandidateClassifier::Private::trainCandidateClassifierFlat(
+        const float *xFlat,
+        const float *yFlat,
+        int64_t numRows,
+        int input_size,
+        int epochsMax,
+        int batchSize,
+        double learningRate,
+        float focalLossGamma,
+        int seed,
+        double nodeFraction,
+        int verbosity,
+        bool shuffleEachEpoch
+        ) {
+
+    m_isTrained = false;
+    omp_set_num_threads(1);
+    torch::set_num_threads(1);
+
+    if (xFlat == nullptr || yFlat == nullptr || numRows <= 0 || input_size <= 0 || batchSize <= 0) {
+        qDebug() << "Training input is not valid";
+        return false;
+    }
+
+    const int nodes = std::max(static_cast<int>(input_size * nodeFraction), 1);
     constexpr int num_classes = 1;
 
     {
@@ -254,16 +325,14 @@ bool CandidateClassifier::Private::trainCandidateClassifier(
         m_net = new Net(input_size, nodes, num_classes);
     }
 
-    std::vector<float> flatData;
-    flatData.reserve(static_cast<std::size_t>(xData.size())
-                     * static_cast<std::size_t>(input_size));
-    for (const QVector<float> &innerVec : xData) {
-        flatData.insert(flatData.end(), innerVec.begin(), innerVec.end());
-    }
-    torch::Tensor X = torch::from_blob(flatData.data(), {static_cast<long>(xData.size()), input_size}, torch::kFloat);
-
-    std::vector<float> yStdVec(yData.begin(), yData.end());
-    torch::Tensor y = torch::from_blob(yStdVec.data(), {static_cast<long>(yStdVec.size()), 1}, torch::kFloat);
+    torch::Tensor X = torch::from_blob(
+        const_cast<float *>(xFlat),
+        {static_cast<int64_t>(numRows), input_size},
+        torch::kFloat);
+    torch::Tensor y = torch::from_blob(
+        const_cast<float *>(yFlat),
+        {static_cast<int64_t>(numRows), 1},
+        torch::kFloat);
 
     std::function<torch::Tensor(const torch::Tensor&, const torch::Tensor&)> loss_function;
     if (focalLossGamma > 0 && std::isfinite(focalLossGamma)) {
@@ -274,7 +343,6 @@ bool CandidateClassifier::Private::trainCandidateClassifier(
 
     torch::optim::Adam optimizer(m_net->parameters(), torch::optim::AdamOptions(learningRate));
 
-    std::ostringstream oss;
     float bestEpochLoss = std::numeric_limits<float>::max();
     m_net->train();
 
@@ -284,39 +352,67 @@ bool CandidateClassifier::Private::trainCandidateClassifier(
     std::mt19937 epochRng(seed);
     std::vector<int64_t> epochOrder;
     if (shuffleEachEpoch) {
-        epochOrder.resize(xData.size());
+        epochOrder.resize(static_cast<std::size_t>(numRows));
         std::iota(epochOrder.begin(), epochOrder.end(), int64_t(0));
     }
 
+    torch::Tensor batchXBuf = shuffleEachEpoch
+        ? torch::empty({batchSize, input_size}, torch::kFloat)
+        : torch::Tensor();
+    torch::Tensor batchYBuf = shuffleEachEpoch
+        ? torch::empty({batchSize, 1}, torch::kFloat)
+        : torch::Tensor();
+    float *pxBuf = shuffleEachEpoch ? batchXBuf.data_ptr<float>() : nullptr;
+    float *pyBuf = shuffleEachEpoch ? batchYBuf.data_ptr<float>() : nullptr;
+    auto params = m_net->parameters();
+
     for (int epoch = 0; epoch < epochsMax; ++epoch) {
 
-        torch::Tensor epochX = X;
-        torch::Tensor epochY = y;
+        torch::Tensor indices;
         if (shuffleEachEpoch) {
             std::shuffle(epochOrder.begin(), epochOrder.end(), epochRng);
-            const auto indices = torch::from_blob(
+            indices = torch::from_blob(
                 epochOrder.data(),
                 {static_cast<int64_t>(epochOrder.size())},
                 torch::kInt64
                 );
-            epochX = X.index_select(0, indices);
-            epochY = y.index_select(0, indices);
         }
 
         float batchLossSum = 0.0;
         int iters = 0;
 
-        for (int i = 0; i < epochX.size(0); i += batchSize) {
+        for (int64_t i = 0; i < numRows; i += batchSize) {
 
             iters++;
 
-            torch::Tensor batchX = epochX.index({torch::indexing::Slice(i, i + batchSize)});
-            torch::Tensor batchY = epochY.index({torch::indexing::Slice(i, i + batchSize)});
-
-            const int tensorRows = static_cast<int>(batchY.sizes().at(0));
-            if (tensorRows < 2) {
-                qDebug() << "Skipping batch due to low training volume" << tensorRows;
+            const int64_t endIdx = std::min<int64_t>(i + batchSize, numRows);
+            const int64_t curBatch = endIdx - i;
+            if (curBatch < 2) {
+                qDebug() << "Skipping batch due to low training volume" << static_cast<int>(curBatch);
                 continue;
+            }
+
+            torch::Tensor batchX;
+            torch::Tensor batchY;
+            if (shuffleEachEpoch) {
+                if (curBatch == batchSize) {
+                    const size_t rowBytes = static_cast<size_t>(input_size) * sizeof(float);
+                    const int64_t *ordPtr = epochOrder.data() + i;
+                    for (int64_t r = 0; r < batchSize; ++r) {
+                        const int64_t idx = ordPtr[r];
+                        std::memcpy(pxBuf + r * input_size, xFlat + idx * input_size, rowBytes);
+                        pyBuf[r] = yFlat[idx];
+                    }
+                    batchX = batchXBuf;
+                    batchY = batchYBuf;
+                } else {
+                    const torch::Tensor batchIdx = indices.slice(0, i, endIdx);
+                    batchX = X.index_select(0, batchIdx);
+                    batchY = y.index_select(0, batchIdx);
+                }
+            } else {
+                batchX = X.slice(0, i, endIdx);
+                batchY = y.slice(0, i, endIdx);
             }
 
             torch::Tensor output = m_net->forward(batchX);
@@ -336,7 +432,11 @@ bool CandidateClassifier::Private::trainCandidateClassifier(
             const auto batchLoss = loss.item<float>();
             batchLossSum += batchLoss;
 
-            optimizer.zero_grad();
+            for (auto &p : params) {
+                if (p.grad().defined()) {
+                    p.mutable_grad().zero_();
+                }
+            }
             loss.backward();
             optimizer.step();
         }
@@ -378,11 +478,16 @@ bool CandidateClassifier::Private::predict(
         return false;
     }
 
+    if (xData.isEmpty()) {
+        return false;
+    }
     const int input_size = xData.front().size();
-    // Prediction returns detached scalar values, so its autograd graph is unused.
-    // The guard restores the caller's thread-local gradient mode on return.
-    torch::NoGradGuard noGrad;
-    m_net->eval();
+    if (input_size <= 0 || !std::all_of(
+        xData.begin(),
+        xData.end(),
+        [input_size](const QVector<float> &row) { return row.size() == input_size; })) {
+        return false;
+    }
 
     std::vector<float> flatData;
     flatData.reserve(static_cast<std::size_t>(xData.size())
@@ -390,7 +495,39 @@ bool CandidateClassifier::Private::predict(
     for (const QVector<float> &innerVec : xData) {
         flatData.insert(flatData.end(), innerVec.begin(), innerVec.end());
     }
-    torch::Tensor X = torch::from_blob(flatData.data(), {static_cast<long>(xData.size()), input_size}, torch::kFloat);
+
+    return predictFlat(
+        flatData.data(),
+        static_cast<int64_t>(xData.size()),
+        input_size,
+        predictions);
+}
+
+bool CandidateClassifier::Private::predictFlat(
+        const float *xFlat,
+        int64_t numRows,
+        int input_size,
+        QVector<float> *predictions
+        ) {
+
+    if (!isTrained()) {
+        qDebug() << "Neural network is not trained";
+        return false;
+    }
+    if (xFlat == nullptr || numRows <= 0 || numRows > std::numeric_limits<int>::max()
+        || input_size <= 0 || predictions == nullptr) {
+        return false;
+    }
+
+    // Prediction returns detached scalar values, so its autograd graph is unused.
+    // The guard restores the caller's thread-local gradient mode on return.
+    torch::NoGradGuard noGrad;
+    m_net->eval();
+
+    torch::Tensor X = torch::from_blob(
+        const_cast<float *>(xFlat),
+        {static_cast<int64_t>(numRows), input_size},
+        torch::kFloat);
 
     torch::Tensor output = m_net->forward(X);
     *predictions = tensorToVector(output);
@@ -444,9 +581,53 @@ bool CandidateClassifier::trainCandidateClassifier(
             );
 }
 
+bool CandidateClassifier::trainCandidateClassifierFlat(
+        const float *xFlat,
+        const float *yFlat,
+        int64_t numRows,
+        int inputSize,
+        int epochsMax,
+        int batchSize,
+        double learningRate,
+        int seed,
+        double nodeFraction,
+        float focalLossGamma,
+        int verbosity,
+        bool shuffleEachEpoch
+        ) const {
+
+    if (xFlat == nullptr || yFlat == nullptr || numRows <= 0
+        || inputSize <= 0 || batchSize <= 0) {
+        return false;
+    }
+    const int64_t effectiveRows = numRows > 2000000 ? numRows / 2 : numRows;
+    return d_ptr->trainCandidateClassifierFlat(
+        xFlat,
+        yFlat,
+        effectiveRows,
+        inputSize,
+        epochsMax,
+        batchSize,
+        learningRate,
+        focalLossGamma,
+        seed,
+        nodeFraction,
+        verbosity,
+        shuffleEachEpoch);
+}
+
 bool CandidateClassifier::predict(
         const QVector<QVector<float>> &xData,
         QVector<float> *predictions
         ) const {
     return d_ptr->predict(xData, predictions);
+}
+
+bool CandidateClassifier::predictFlat(
+        const float *xFlat,
+        int64_t numRows,
+        int inputSize,
+        QVector<float> *predictions
+        ) const {
+    return d_ptr->predictFlat(xFlat, numRows, inputSize, predictions);
 }

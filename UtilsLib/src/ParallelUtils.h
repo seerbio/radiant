@@ -13,6 +13,9 @@
 #include <QVector>
 #include <QThreadPool>
 #include <algorithm>
+#include <cstddef>
+#include <iterator>
+#include <vector>
 
 #include <fstream>
 #include <string>
@@ -75,6 +78,47 @@ public:
     // configures this pool before loading libraries or processing input files.
     static int globalThreadPoolThreadCount() {
         return std::max(1, QThreadPool::globalInstance()->maxThreadCount());
+    }
+
+    template <typename RandomIt, typename Compare>
+    static void parallelSort(RandomIt first, RandomIt last, Compare comp) {
+        const auto n = static_cast<std::size_t>(std::distance(first, last));
+        const int maxThreads = globalThreadPoolThreadCount();
+        if (n < 65536 || maxThreads <= 1) {
+            std::sort(first, last, comp);
+            return;
+        }
+        int numChunks = 1;
+        while (numChunks * 2 <= maxThreads && (n / static_cast<std::size_t>(numChunks * 2)) >= 16384) {
+            numChunks *= 2;
+        }
+        std::vector<std::size_t> bounds(static_cast<std::size_t>(numChunks) + 1, 0);
+        for (int i = 0; i <= numChunks; ++i) {
+            bounds[static_cast<std::size_t>(i)] = (n * static_cast<std::size_t>(i)) / static_cast<std::size_t>(numChunks);
+        }
+        QVector<QFuture<void>> futs;
+        futs.reserve(numChunks);
+        for (int i = 0; i < numChunks; ++i) {
+            auto b = first + static_cast<std::ptrdiff_t>(bounds[static_cast<std::size_t>(i)]);
+            auto e = first + static_cast<std::ptrdiff_t>(bounds[static_cast<std::size_t>(i + 1)]);
+            futs.push_back(QtConcurrent::run([b, e, comp]() {
+                std::sort(b, e, comp);
+            }));
+        }
+        for (auto &f : futs) f.waitForFinished();
+
+        for (int step = 1; step < numChunks; step *= 2) {
+            QVector<QFuture<void>> mergeFuts;
+            for (int i = 0; i + step < numChunks; i += 2 * step) {
+                auto b = first + static_cast<std::ptrdiff_t>(bounds[static_cast<std::size_t>(i)]);
+                auto m = first + static_cast<std::ptrdiff_t>(bounds[static_cast<std::size_t>(i + step)]);
+                auto e = first + static_cast<std::ptrdiff_t>(bounds[static_cast<std::size_t>(std::min(numChunks, i + 2 * step))]);
+                mergeFuts.push_back(QtConcurrent::run([b, m, e, comp]() {
+                    std::inplace_merge(b, m, e, comp);
+                }));
+            }
+            for (auto &f : mergeFuts) f.waitForFinished();
+        }
     }
 
     static void printSystemDetails() {

@@ -2,6 +2,9 @@
 
 [General]
 threadCount = 16
+# Max windows with a prepared context or active scoring chunks.
+# 0 = automatic (threadCount), -1 = no cap, positive = literal cap.
+maxScoringWindowsInFlight = 0
 verbosity = 0
 useLazyLoading = false
 imHandlingMode = "centroid"

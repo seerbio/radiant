@@ -3,10 +3,12 @@
 #include "AminoAcids.h"
 #include "CandidateScores.h"
 #include "FragmentCompetition.h"
+#include "ParallelUtils.h"
 #include "TargetDecoyCandidatePair.h"
 
 #include <QHash>
 #include <QSet>
+#include <QtConcurrent/QtConcurrent>
 
 #include <algorithm>
 #include <cmath>
@@ -38,6 +40,7 @@ Error::Err PostNeuralNetCompetition::apply(
     if (minimumSharedFragments < 2 || minimumSharedFragments > 12) return Error::eValueError;
 
     QSet<const CandidateScores*> seen;
+    seen.reserve(candidates->size());
     for (const CandidateScores *candidate : *candidates) {
         if (candidate == nullptr || candidate->targetDecoyCandidatePair == nullptr
             || seen.contains(candidate)
@@ -58,13 +61,37 @@ Error::Err PostNeuralNetCompetition::apply(
         FragmentCompetition::TieBreakMetric::ClassifierScore);
     if (error != Error::eNoError) return error;
 
+    const int n = candidates->size();
+    QVector<QString> keys(n);
+    if (n < 4096) {
+        for (int index = 0; index < n; ++index) {
+            keys[index] = precursorKey(candidates->at(index));
+        }
+    } else {
+        const int chunks = std::min(n, ParallelUtils::globalThreadPoolThreadCount());
+        const int chunkSize = (n + chunks - 1) / chunks;
+        QVector<QFuture<void>> futures;
+        futures.reserve(chunks);
+        for (int c = 0; c < chunks; ++c) {
+            const int start = c * chunkSize;
+            const int end = std::min(n, start + chunkSize);
+            if (start >= end) break;
+            futures.push_back(QtConcurrent::run([candidates, &keys, start, end]() {
+                for (int index = start; index < end; ++index) {
+                    keys[index] = precursorKey(candidates->at(index));
+                }
+            }));
+        }
+        for (auto &f : futures) {
+            f.waitForFinished();
+        }
+    }
+
     QHash<QString, CandidateScores*> best;
-    best.reserve(candidates->size());
-    QVector<QString> keys;
-    keys.reserve(candidates->size());
-    for (CandidateScores *candidate : *candidates) {
-        const QString key = precursorKey(candidate);
-        keys.push_back(key);
+    best.reserve(n);
+    for (int index = 0; index < n; ++index) {
+        CandidateScores *candidate = candidates->at(index);
+        const QString &key = keys.at(index);
         CandidateScores *previous = best.value(key, nullptr);
         if (previous == nullptr || candidate->classifierScore < previous->classifierScore) {
             best.insert(key, candidate);

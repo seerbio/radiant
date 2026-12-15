@@ -61,6 +61,14 @@ public:
             QVector<float> *b
     );
 
+    static Err buildDataClassifier2(
+            const QVector<QVector<float>*> &targets,
+            const QVector<QVector<float>*> &decoys,
+            QVector<QVector<float>> *A,
+            QVector<float> *b,
+            int trancheCountOverride
+    );
+
     /**
     * @brief Fits weights for the data classifier using regularization w/ fullPivHouseholderQr.
     *

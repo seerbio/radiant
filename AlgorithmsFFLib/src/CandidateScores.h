@@ -1891,18 +1891,28 @@ struct ALGORITHMSFFLIB_EXPORTS CandidateScoresReaderRow : public ParquetReaderIn
                                        ? candidateScores->targetDecoyCandidatePair->ms2IonsDecoy()
                                        : candidateScores->targetDecoyCandidatePair->ms2IonsTarget();
 
-    	row.ionLabels1 = candidateScores->ionLabels.at(0);
-    	row.ionLabels2 = candidateScores->ionLabels.at(1);
-    	row.ionLabels3 = candidateScores->ionLabels.at(2);
-    	row.ionLabels4 = candidateScores->ionLabels.at(3);
-    	row.ionLabels5 = candidateScores->ionLabels.at(4);
-    	row.ionLabels6 = candidateScores->ionLabels.at(5);
-    	row.ionLabels7 = candidateScores->ionLabels.at(6);
-    	row.ionLabels8 = candidateScores->ionLabels.at(7);
-    	row.ionLabels9 = candidateScores->ionLabels.at(8);
-    	row.ionLabels10 = candidateScores->ionLabels.at(9);
-    	row.ionLabels11 = candidateScores->ionLabels.at(10);
-    	row.ionLabels12 = candidateScores->ionLabels.at(11);
+        QVector<QString> ionLabels(12);
+        if (candidateScores->ionLabels.size() >= ionLabels.size()) {
+            ionLabels = candidateScores->ionLabels;
+        } else {
+            for (const MS2Ion &ms2Ion : ms2Ions) {
+                if (ms2Ion.rank >= 0 && ms2Ion.rank < ionLabels.size()) {
+                    ionLabels[ms2Ion.rank] = ms2Ion.ionLabel;
+                }
+            }
+        }
+        row.ionLabels1 = ionLabels.at(0);
+        row.ionLabels2 = ionLabels.at(1);
+        row.ionLabels3 = ionLabels.at(2);
+        row.ionLabels4 = ionLabels.at(3);
+        row.ionLabels5 = ionLabels.at(4);
+        row.ionLabels6 = ionLabels.at(5);
+        row.ionLabels7 = ionLabels.at(6);
+        row.ionLabels8 = ionLabels.at(7);
+        row.ionLabels9 = ionLabels.at(8);
+        row.ionLabels10 = ionLabels.at(9);
+        row.ionLabels11 = ionLabels.at(10);
+        row.ionLabels12 = ionLabels.at(11);
 
         for (int i = 0; i < ms2Ions.size(); ++i) {
 

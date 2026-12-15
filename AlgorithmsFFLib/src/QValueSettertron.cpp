@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <vector>
 
 namespace {
 
@@ -246,60 +247,176 @@ namespace {
         e = ErrorUtils::isFalse(targetDecoyCandidateScorePairsPntrs->isEmpty()); ree;
 
         const int n = targetDecoyCandidateScorePairsPntrs->size();
+        const bool useDisc = (QValueSettertron::QValueScoreType::DiscriminantScore == qValueScoreType);
+        const auto *pairsData = targetDecoyCandidateScorePairsPntrs->constData();
 
-        // Count decoy entries from the library -- both sides of these pairs should be treated as decoys.
-        const int num_original_decoys = std::count_if(
-            targetDecoyCandidateScorePairsPntrs->begin(),
-            targetDecoyCandidateScorePairsPntrs->end(),
-            [](const QPair<CandidateScoresTarget*, CandidateScoresDecoy*> &pr) {
-                return pr.first->targetDecoyCandidatePair->isDecoy();
-            });
+        if (n < 4096) {
+            const int num_original_decoys = std::count_if(
+                targetDecoyCandidateScorePairsPntrs->begin(),
+                targetDecoyCandidateScorePairsPntrs->end(),
+                [](const QPair<CandidateScoresTarget*, CandidateScoresDecoy*> &pr) {
+                    return pr.first->targetDecoyCandidatePair->isDecoy();
+                });
 
-        QVector<double> targetScores;
-        QVector<double> decoyScores;
-        targetScores.reserve(n - num_original_decoys);
-        decoyScores.reserve(n + num_original_decoys);
+            QVector<double> targetScores;
+            QVector<double> decoyScores;
+            targetScores.reserve(n - num_original_decoys);
+            decoyScores.reserve(n + num_original_decoys);
 
-        for (const QPair<CandidateScoresTarget*, CandidateScoresDecoy*> &pr : *targetDecoyCandidateScorePairsPntrs) {
-            const float scoreTarget = QValueSettertron::QValueScoreType::DiscriminantScore == qValueScoreType
-                                    ? pr.first->discriminantScore
-                                    : 1.0 / pr.first->classifierScore;;
-            const float scoreDecoy = QValueSettertron::QValueScoreType::DiscriminantScore == qValueScoreType
-                                   ? pr.second->discriminantScore
-                                   : 1.0 / pr.second->classifierScore;;
-            const bool isOriginalDecoy = pr.first->targetDecoyCandidatePair->isDecoy();
-            (isOriginalDecoy ? decoyScores : targetScores).push_back(static_cast<double>(scoreTarget));
-            decoyScores.push_back(static_cast<double>(scoreDecoy));
-        }
+            for (const QPair<CandidateScoresTarget*, CandidateScoresDecoy*> &pr : *targetDecoyCandidateScorePairsPntrs) {
+                const float scoreTarget = useDisc
+                                        ? pr.first->discriminantScore
+                                        : 1.0 / pr.first->classifierScore;
+                const float scoreDecoy = useDisc
+                                       ? pr.second->discriminantScore
+                                       : 1.0 / pr.second->classifierScore;
+                const bool isOriginalDecoy = pr.first->targetDecoyCandidatePair->isDecoy();
+                (isOriginalDecoy ? decoyScores : targetScores).push_back(static_cast<double>(scoreTarget));
+                decoyScores.push_back(static_cast<double>(scoreDecoy));
+            }
 
-        if (targetScores.isEmpty()) {
+            if (targetScores.isEmpty()) {
+                ERR_RETURN
+            }
+            e = ErrorUtils::isNotEmpty(decoyScores); ree;
+
+            std::sort(targetScores.begin(), targetScores.end());
+            std::sort(decoyScores.begin(), decoyScores.end());
+
+            e = setLegacyQValueLogic(
+                qValueScoreType,
+                *targetDecoyCandidateScorePairsPntrs,
+                targetScores,
+                decoyScores); ree;
+
             ERR_RETURN
         }
-        e = ErrorUtils::isNotEmpty(decoyScores); ree;
 
-        std::sort(targetScores.begin(), targetScores.end());
-        std::sort(decoyScores.begin(), decoyScores.end());
+        const int chunks = qBound(1, ParallelUtils::globalThreadPoolThreadCount(), n);
+        const int chunkSize = (n + chunks - 1) / chunks;
+        std::vector<int> chunkOrigDecoyCounts(static_cast<size_t>(chunks), 0);
 
-        QVector<QVector<QPair<CandidateScoresTarget*, CandidateScoresDecoy*>>> targetDecoyCandidateScorePairsPntrsTranches;
-        e = ParallelUtils::trancheVectorForParallelization(
-            *targetDecoyCandidateScorePairsPntrs,
-            std::min(ParallelUtils::globalThreadPoolThreadCount(), targetDecoyCandidateScorePairsPntrs->size()),
-            &targetDecoyCandidateScorePairsPntrsTranches
-            );
+        {
+            QVector<QFuture<void>> futs;
+            futs.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(n, start + chunkSize);
+                if (start >= end) break;
+                futs.push_back(QtConcurrent::run([pairsData, &chunkOrigDecoyCounts, c, start, end]() {
+                    int cnt = 0;
+                    for (int i = start; i < end; ++i) {
+                        if (pairsData[i].first->targetDecoyCandidatePair->isDecoy()) {
+                            ++cnt;
+                        }
+                    }
+                    chunkOrigDecoyCounts[static_cast<size_t>(c)] = cnt;
+                }));
+            }
+            for (auto &f : futs) f.waitForFinished();
+        }
 
-        const auto binderLogic = std::bind(
-            setLegacyQValueLogic,
-            qValueScoreType,
-            std::placeholders::_1,
-            targetScores,
-            decoyScores
-            );
+        std::vector<int> targetOffsets(static_cast<size_t>(chunks + 1), 0);
+        std::vector<int> decoyOffsets(static_cast<size_t>(chunks + 1), 0);
+        for (int c = 0; c < chunks; ++c) {
+            const int start = c * chunkSize;
+            const int end = std::min(n, start + chunkSize);
+            const int len = std::max(0, end - start);
+            const int origDec = chunkOrigDecoyCounts[static_cast<size_t>(c)];
+            targetOffsets[static_cast<size_t>(c + 1)] = targetOffsets[static_cast<size_t>(c)] + (len - origDec);
+            decoyOffsets[static_cast<size_t>(c + 1)] = decoyOffsets[static_cast<size_t>(c)] + (len + origDec);
+        }
 
-        QFuture<Err> futures = QtConcurrent::mapped(targetDecoyCandidateScorePairsPntrsTranches, binderLogic);
-        futures.waitForFinished();
+        const int totalTargets = targetOffsets[static_cast<size_t>(chunks)];
+        const int totalDecoys = decoyOffsets[static_cast<size_t>(chunks)];
 
-        for (Err result : futures) {
-            e = result; ree;
+        if (totalTargets == 0) {
+            ERR_RETURN
+        }
+        e = ErrorUtils::isTrue(totalDecoys > 0, eEmptyContainerError); ree;
+
+        std::vector<double> targetScores(static_cast<size_t>(totalTargets));
+        std::vector<double> decoyScores(static_cast<size_t>(totalDecoys));
+
+        {
+            QVector<QFuture<void>> futs;
+            futs.reserve(chunks);
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(n, start + chunkSize);
+                if (start >= end) break;
+                const int tOff = targetOffsets[static_cast<size_t>(c)];
+                const int dOff = decoyOffsets[static_cast<size_t>(c)];
+                futs.push_back(QtConcurrent::run([pairsData, &targetScores, &decoyScores, useDisc, start, end, tOff, dOff]() {
+                    int ti = tOff;
+                    int di = dOff;
+                    for (int i = start; i < end; ++i) {
+                        const auto &pr = pairsData[i];
+                        const float scoreTarget = useDisc
+                                                ? pr.first->discriminantScore
+                                                : 1.0 / pr.first->classifierScore;
+                        const float scoreDecoy = useDisc
+                                               ? pr.second->discriminantScore
+                                               : 1.0 / pr.second->classifierScore;
+                        const bool isOriginalDecoy = pr.first->targetDecoyCandidatePair->isDecoy();
+                        if (isOriginalDecoy) {
+                            decoyScores[static_cast<size_t>(di++)] = static_cast<double>(scoreTarget);
+                        } else {
+                            targetScores[static_cast<size_t>(ti++)] = static_cast<double>(scoreTarget);
+                        }
+                        decoyScores[static_cast<size_t>(di++)] = static_cast<double>(scoreDecoy);
+                    }
+                }));
+            }
+            for (auto &f : futs) f.waitForFinished();
+        }
+
+        ParallelUtils::parallelSort(targetScores.begin(), targetScores.end(), std::less<double>());
+        ParallelUtils::parallelSort(decoyScores.begin(), decoyScores.end(), std::less<double>());
+
+        {
+            QVector<QFuture<void>> futs;
+            futs.reserve(chunks);
+            const double decoyMin = decoyScores.front();
+            const double denomTargets = static_cast<double>(std::max(1, totalTargets));
+            for (int c = 0; c < chunks; ++c) {
+                const int start = c * chunkSize;
+                const int end = std::min(n, start + chunkSize);
+                if (start >= end) break;
+                futs.push_back(QtConcurrent::run([pairsData, &targetScores, &decoyScores, useDisc, decoyMin, denomTargets, start, end]() {
+                    for (int i = start; i < end; ++i) {
+                        const auto &pr = pairsData[i];
+                        if (pr.first->targetDecoyCandidatePair->isDecoy()) {
+                            continue;
+                        }
+                        float score = useDisc
+                                    ? pr.first->discriminantScore
+                                    : 1.0 / pr.first->classifierScore;
+
+                        auto decoyIndexLowest = std::lower_bound(decoyScores.begin(), decoyScores.end(), score);
+                        if (decoyIndexLowest > decoyScores.begin()) {
+                            if (*(decoyIndexLowest - 1) > decoyMin) {
+                                score = *(--decoyIndexLowest);
+                            }
+                        }
+
+                        auto targetIndexLowest = std::lower_bound(targetScores.begin(), targetScores.end(), score);
+                        const long targetCount = std::distance(targetIndexLowest, targetScores.end());
+                        const long decoyCount = std::distance(decoyIndexLowest, decoyScores.end());
+
+                        const double qvalue = std::min(
+                            1.0,
+                            static_cast<double>(std::max(0L, decoyCount)) / static_cast<double>(std::max(1L, targetCount)));
+                        const double decoyRatio = std::min(
+                            1.0,
+                            static_cast<double>(std::max(0L, decoyCount)) / denomTargets);
+
+                        pr.first->qValue = qvalue;
+                        pr.first->decoyRatio = decoyRatio;
+                    }
+                }));
+            }
+            for (auto &f : futs) f.waitForFinished();
         }
 
         ERR_RETURN

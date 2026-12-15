@@ -14,8 +14,25 @@ PeptideStringWithMods::PeptideStringWithMods(const QString &seq)
 PeptideStringWithMods::PeptideStringWithMods() {}
 
 int PeptideStringWithMods::sizeNoMods() const {
-    const PeptideString peptideString = this->removeUniModChars();
-    return peptideString.size();
+    int count = 0;
+    bool unimodOn = false;
+    const QChar *u = this->unicode();
+    const int n = this->size();
+    for (int i = 0; i < n; ++i) {
+        const ushort ch = u[i].unicode();
+        if (ch == '(' || ch == '[') {
+            unimodOn = true;
+            continue;
+        }
+        if (ch == ')' || ch == ']') {
+            unimodOn = false;
+            continue;
+        }
+        if (!unimodOn) {
+            ++count;
+        }
+    }
+    return count;
 }
 
 bool PeptideStringWithMods::isValidSequence() const {
@@ -25,22 +42,24 @@ bool PeptideStringWithMods::isValidSequence() const {
 PeptideString PeptideStringWithMods::removeUniModChars() const {
 
     PeptideString peptideString;
+    peptideString.reserve(this->size());
 
     bool unimodOn = false;
-    for (const QChar &c : *this) {
-        if (c == "(" || c == "[") {
+    const QChar *u = this->unicode();
+    const int n = this->size();
+    for (int i = 0; i < n; ++i) {
+        const ushort ch = u[i].unicode();
+        if (ch == '(' || ch == '[') {
             unimodOn = true;
             continue;
         }
-        else if (c == ")" || c == "]" ) {
+        if (ch == ')' || ch == ']') {
             unimodOn = false;
             continue;
         }
-        else if (unimodOn) {
-            continue;
+        if (!unimodOn) {
+            peptideString.append(u[i]);
         }
-
-        peptideString += c;
     }
 
     return peptideString;
