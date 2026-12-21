@@ -26,7 +26,13 @@ IF(_TIMSREADER_ARCH_DIR STREQUAL "")
     ENDIF()
 ENDIF()
 
-IF(TIMSREADER_LIBRARY STREQUAL "")
+IF(APPLE AND TIMSREADER_LIBRARY STREQUAL "")
+    # The vendored .so payloads are Linux ELF files; only a native dylib can be linked here.
+    SET(_TIMSREADER_DYLIB "${TIMSREADER_ROOT}/lib/macos-${_TIMSREADER_ARCH_DIR}/libtimsreader.dylib")
+    IF(EXISTS "${_TIMSREADER_DYLIB}")
+        SET(TIMSREADER_LIBRARY "${_TIMSREADER_DYLIB}" CACHE FILEPATH "Path to the timsreader C API library" FORCE)
+    ENDIF()
+ELSEIF(TIMSREADER_LIBRARY STREQUAL "")
     IF(NOT _TIMSREADER_ARCH_DIR STREQUAL "")
         LIST(APPEND TIMSREADER_LIBRARY_CANDIDATES
                 "${TIMSREADER_ROOT}/lib/${_TIMSREADER_ARCH_DIR}/libtimsreader.so"
@@ -144,11 +150,19 @@ INCLUDE_DIRECTORIES(
 
 FIND_PACKAGE(Parquet REQUIRED)
 FIND_PACKAGE(LibXml2 REQUIRED)
+FIND_PACKAGE(ZLIB REQUIRED)
 FIND_PACKAGE(Qt5 COMPONENTS
         Concurrent
         Test
         REQUIRED
 )
+
+# Some distributions (e.g. conda-forge) ship only the shared Parquet library.
+IF(TARGET Parquet::parquet_static)
+    SET(PARQUET_TARGET Parquet::parquet_static)
+ELSE()
+    SET(PARQUET_TARGET Parquet::parquet_shared)
+ENDIF()
 
 ADD_LIBRARY(${PROJECT_NAME} SHARED ${${PROJECT_NAME}_LIB_SOURCES})
 TARGET_LINK_LIBRARIES(${PROJECT_NAME}
@@ -156,8 +170,9 @@ TARGET_LINK_LIBRARIES(${PROJECT_NAME}
         ChemLib
         EigenLib
         UtilsLib
-        Parquet::parquet_static
+        ${PARQUET_TARGET}
         ${LIBXML2_LIBRARIES}
+        ZLIB::ZLIB
         )
 
 IF(PYTHIA_HAVE_TIMSREADER)

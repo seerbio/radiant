@@ -14,6 +14,14 @@ SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -O0")
 add_definitions("-DBOOST_ALLOW_DEPRECATED_HEADERS")
 add_definitions("-DBOOST_BIND_GLOBAL_PLACEHOLDERS")
 
+IF(APPLE)
+    # QtConcurrent (Qt5) reads std::bind(...)::result_type, which libc++ removes
+    # in C++20; dependencies such as libtorch raise the standard to C++20.
+    add_definitions("-D_LIBCPP_ENABLE_CXX20_REMOVED_BINDER_TYPEDEFS")
+    # SeqAn 2.4 derives from std::unary_function / std::binary_function.
+    add_definitions("-D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION")
+ENDIF()
+
 SET(EIGEN_DIRECTORY "${PROJECT_SOURCE_DIR}/ThirdPartyLibs/eigen-3.4.90")
 SET(NANOFLANN_DIRECTORY "${PROJECT_SOURCE_DIR}/ThirdPartyLibs/nanoflann/include")
 

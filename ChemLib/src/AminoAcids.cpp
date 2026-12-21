@@ -90,7 +90,7 @@ bool AminoAcids::validPeptideSequence(const QString &sequence) {
         return QSet<QChar>(residues.begin(), residues.end());
     }();
 
-    const auto anyLogic = [&allowedResidues](const QChar &c){return allowedResidues.contains(c);};
+    const auto anyLogic = [](const QChar &c){return allowedResidues.contains(c);};
     return std::all_of(sequence.begin(),  sequence.end(), anyLogic);
 }
 

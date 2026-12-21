@@ -77,6 +77,13 @@ TARGET_LINK_LIBRARIES(${PROJECT_NAME} PRIVATE
         "${TORCH_LIBRARIES}"
         )
 
+# CandidateClassifier calls the OpenMP runtime directly. On macOS it is not
+# pulled in through libtorch, so link the same libomp that libtorch uses.
+IF(APPLE)
+    FIND_LIBRARY(OMP_RUNTIME_LIBRARY NAMES omp REQUIRED)
+    TARGET_LINK_LIBRARIES(${PROJECT_NAME} PRIVATE "${OMP_RUNTIME_LIBRARY}")
+ENDIF()
+
 # This puts binaries and exes in bin directory.  Otherwise won't run
 SET_TARGET_PROPERTIES(${PROJECT_NAME} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY
