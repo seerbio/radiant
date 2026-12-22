@@ -30,6 +30,9 @@ struct Candidate {
     double apex;
     double width;
     bool isDecoy;
+    const void *targetDecoyPair = nullptr;
+    QString targetKey;
+    double targetWindowLocation = 0.0;
     std::array<double, ionCount> searched{};
     std::array<double, ionCount> weighted{};
     std::array<bool, ionCount> supported{};
@@ -211,7 +214,14 @@ void resolveSingleChargeRange(
                 for (int other = heads[static_cast<std::size_t>(root)]; other >= 0 && !shared; other = nextMember[static_cast<std::size_t>(other)]) {
                     if (other == idx) continue;
                     const int otherOrigLocal = ordered[static_cast<std::size_t>(rangeStart + other)];
-                    for (double mz : observed[bucketIndices[static_cast<std::size_t>(otherOrigLocal)]].searched) {
+                    const Candidate &otherCand = observed[bucketIndices[static_cast<std::size_t>(otherOrigLocal)]];
+                    if (candidate.targetDecoyPair != nullptr
+                        && candidate.targetDecoyPair == otherCand.targetDecoyPair
+                        && candidate.isDecoy == otherCand.isDecoy
+                        && candidate.targetKey != otherCand.targetKey) {
+                        continue;
+                    }
+                    for (double mz : otherCand.searched) {
                         if (std::isfinite(mz) && mz > 0.0
                             && fragmentsMatch(candidate.searched[ion], mz)) {
                             shared = true;
@@ -357,7 +367,11 @@ bool readCandidate(
         e.intensity[ion] = scores.integrations.at(ion);
         e.cosine[ion] = scores.featuresArray.at(CosineSimToAnchor1 + ion);
     }
-    return readEvidence(e, inputIndex, candidate);
+    if (!readEvidence(e, inputIndex, candidate)) return false;
+    candidate->targetDecoyPair = scores.targetDecoyCandidatePair;
+    candidate->targetKey = scores.targetKey;
+    candidate->targetWindowLocation = scores.featuresArray.at(TargetWindowLocation);
+    return true;
 }
 
 } // namespace
