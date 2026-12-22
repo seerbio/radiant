@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <numeric>
+#include <utility>
 #include <unordered_map>
 #include <vector>
 
@@ -162,7 +163,8 @@ void resolveSingleChargeRange(
     int rangeStart,
     int rangeEnd,
     int minimumSharedFragments,
-    std::vector<uint8_t> *retained) {
+    std::vector<uint8_t> *retained,
+    bool retainZeroEvidenceWinner) {
     auto &keep = *retained;
     const int count = rangeEnd - rangeStart;
     if (count < 2) return;
@@ -195,8 +197,10 @@ void resolveSingleChargeRange(
         heads[static_cast<std::size_t>(root)] = idx;
         ++groupSizes[static_cast<std::size_t>(root)];
     }
+    std::vector<std::pair<int, double>> compEvidence;
     for (int root = 0; root < count; ++root) {
         if (groupSizes[static_cast<std::size_t>(root)] < 2) continue;
+        compEvidence.clear();
         int winner = -1;
         double bestEvidence = 0.0;
         for (int idx = heads[static_cast<std::size_t>(root)]; idx >= 0; idx = nextMember[static_cast<std::size_t>(idx)]) {
@@ -220,14 +224,37 @@ void resolveSingleChargeRange(
                 }
                 if (!shared) evidence += candidate.weighted[ion];
             }
+            compEvidence.emplace_back(idx, evidence);
             if (winner < 0 || evidence > bestEvidence
                 || (evidence == bestEvidence && winsTie(candidate, observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + winner)])]]))) {
                 winner = idx;
                 bestEvidence = evidence;
             }
         }
-        if (winner >= 0 && bestEvidence > 0.0) {
-            keep[observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + winner)])]].inputIndex] = 1;
+        if (winner >= 0 && (bestEvidence > 0.0 || retainZeroEvidenceWinner)) {
+            const Candidate &winCand = observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + winner)])]];
+            int finalWinner = winner;
+            if (winCand.targetDecoyPair != nullptr && bestEvidence > 0.0) {
+                double bestDist = std::abs(winCand.targetWindowLocation);
+                double bestPrio = winCand.priority;
+                for (const auto &entry : compEvidence) {
+                    const Candidate &cand = observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + entry.first)])]];
+                    if (cand.targetDecoyPair != winCand.targetDecoyPair
+                        || cand.isDecoy != winCand.isDecoy
+                        || cand.targetKey == winCand.targetKey
+                        || entry.second < 0.5 * bestEvidence) {
+                        continue;
+                    }
+                    const double candDist = std::abs(cand.targetWindowLocation);
+                    if (candDist < bestDist - 1e-3
+                        || (std::abs(candDist - bestDist) <= 1e-3 && cand.priority > bestPrio)) {
+                        finalWinner = entry.first;
+                        bestDist = candDist;
+                        bestPrio = cand.priority;
+                    }
+                }
+            }
+            keep[observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + finalWinner)])]].inputIndex] = 1;
         }
     }
 }
@@ -236,7 +263,8 @@ void resolveSingleCharge(
     const std::vector<Candidate> &observed,
     const std::vector<int> &bucketIndices,
     int minimumSharedFragments,
-    std::vector<uint8_t> *retained) {
+    std::vector<uint8_t> *retained,
+    bool retainZeroEvidenceWinner) {
     const int count = static_cast<int>(bucketIndices.size());
     if (count < 2) return;
     std::vector<int> ordered(static_cast<std::size_t>(count));
@@ -255,7 +283,7 @@ void resolveSingleCharge(
     }
 
     if (count < 32768) {
-        resolveSingleChargeRange(observed, bucketIndices, ordered, 0, count, minimumSharedFragments, retained);
+        resolveSingleChargeRange(observed, bucketIndices, ordered, 0, count, minimumSharedFragments, retained, retainZeroEvidenceWinner);
         return;
     }
 
@@ -278,15 +306,15 @@ void resolveSingleCharge(
     }
 
     if (ranges.size() <= 1) {
-        resolveSingleChargeRange(observed, bucketIndices, ordered, 0, count, minimumSharedFragments, retained);
+        resolveSingleChargeRange(observed, bucketIndices, ordered, 0, count, minimumSharedFragments, retained, retainZeroEvidenceWinner);
         return;
     }
 
     QVector<QFuture<void>> futs;
     futs.reserve(static_cast<int>(ranges.size()));
     for (const auto &rg : ranges) {
-        futs.push_back(QtConcurrent::run([&observed, &bucketIndices, &ordered, rg, minimumSharedFragments, retained]() {
-            resolveSingleChargeRange(observed, bucketIndices, ordered, rg.first, rg.second, minimumSharedFragments, retained);
+        futs.push_back(QtConcurrent::run([&observed, &bucketIndices, &ordered, rg, minimumSharedFragments, retained, retainZeroEvidenceWinner]() {
+            resolveSingleChargeRange(observed, bucketIndices, ordered, rg.first, rg.second, minimumSharedFragments, retained, retainZeroEvidenceWinner);
         }));
     }
     for (auto &f : futs) f.waitForFinished();
@@ -294,7 +322,8 @@ void resolveSingleCharge(
 
 void resolve(
     std::vector<Candidate> &observed, int minimumSharedFragments,
-    std::vector<uint8_t> *retained) {
+    std::vector<uint8_t> *retained,
+    bool retainZeroEvidenceWinner = false) {
     const int count = static_cast<int>(observed.size());
     if (count < 2) return;
 
@@ -309,7 +338,7 @@ void resolve(
         });
     if (hasLargeChargeBucket || chargeBuckets.size() <= 1 || count < 4096) {
         for (const auto &entry : chargeBuckets) {
-            resolveSingleCharge(observed, entry.second, minimumSharedFragments, retained);
+            resolveSingleCharge(observed, entry.second, minimumSharedFragments, retained, retainZeroEvidenceWinner);
         }
         return;
     }
@@ -318,8 +347,8 @@ void resolve(
     futures.reserve(static_cast<int>(chargeBuckets.size()));
     for (const auto &entry : chargeBuckets) {
         const std::vector<int> *bucketPtr = &entry.second;
-        futures.push_back(QtConcurrent::run([&observed, bucketPtr, minimumSharedFragments, retained]() {
-            resolveSingleCharge(observed, *bucketPtr, minimumSharedFragments, retained);
+        futures.push_back(QtConcurrent::run([&observed, bucketPtr, minimumSharedFragments, retained, retainZeroEvidenceWinner]() {
+            resolveSingleCharge(observed, *bucketPtr, minimumSharedFragments, retained, retainZeroEvidenceWinner);
         }));
     }
     for (auto &f : futures) {
@@ -371,7 +400,7 @@ Error::Err FragmentCompetition::retainEvidence(
         observed.push_back(std::move(candidate));
     }
     std::vector<uint8_t> keep(evidence.size(), 1);
-    resolve(observed, minimumSharedFragments, &keep);
+    resolve(observed, minimumSharedFragments, &keep, false);
     QVector<int> output;
     output.reserve(evidence.size());
     for (int index = 0; index < evidence.size(); ++index) {
@@ -385,7 +414,8 @@ Error::Err FragmentCompetition::removeCompetingCandidates(
     bool enabled,
     QVector<CandidateScores*> *candidates,
     int minimumSharedFragments,
-    TieBreakMetric tieBreakMetric) {
+    TieBreakMetric tieBreakMetric,
+    bool retainZeroEvidenceWinner) {
     if (candidates == nullptr) return Error::eValueError;
     if (!enabled || candidates->isEmpty()) return Error::eNoError;
     if (minimumSharedFragments < 2 || minimumSharedFragments > ionCount)
@@ -462,7 +492,7 @@ Error::Err FragmentCompetition::removeCompetingCandidates(
         }
     }
 
-    resolve(observed, minimumSharedFragments, &keep);
+    resolve(observed, minimumSharedFragments, &keep, retainZeroEvidenceWinner);
     QVector<CandidateScores*> retained;
     retained.reserve(n);
     for (int index = 0; index < n; ++index) {
