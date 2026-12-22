@@ -57,7 +57,8 @@ public:
         bool enabled,
         QVector<CandidateScores*> *candidates,
         int minimumSharedFragments = 4,
-        TieBreakMetric tieBreakMetric = TieBreakMetric::DiscriminantScore);
+        TieBreakMetric tieBreakMetric = TieBreakMetric::DiscriminantScore,
+        bool retainZeroEvidenceWinner = false);
 };
 
 #endif

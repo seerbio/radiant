@@ -9,7 +9,11 @@
 #include "Eigen/Dense"
 #include "Eigen/Sparse"
 
+#include <algorithm>
+#include <cmath>
 #include <iostream>
+#include <limits>
+#include <vector>
 
 XYMappermatic::XYMappermatic()
 : m_segments(0)
@@ -17,6 +21,29 @@ XYMappermatic::XYMappermatic()
 , m_minXPredBin(20)
 {}
 
+
+Err XYMappermatic::init(const QVector<QPair<XVal, YVal>> &_data) {
+
+    ERR_INIT
+
+    e = ErrorUtils::isNotEmpty(_data); ree;
+
+    QVector<QPair<XVal, YVal>> data = _data;
+
+    const auto sortLogicXAsc
+            = [](const QPair<XVal , YVal> &l, const QPair<double, double> &r){return l.first < r.first;};
+
+    std::sort(data.begin(), data.end(), sortLogicXAsc);
+
+    m_segments = std::min(
+            m_xSegments,
+            static_cast<int>(std::max(1.0, 2.0 * sqrt(data.size() / static_cast<double>(m_minXPredBin))))
+    );
+
+    e = mapXtoY(data); ree;
+
+    ERR_RETURN
+}
 
 Err XYMappermatic::init(const QString &iRTRecalibrationFilePath) {
 
@@ -50,29 +77,6 @@ Err XYMappermatic::init(const QString &iRTRecalibrationFilePath) {
     ERR_RETURN
 }
 
-Err XYMappermatic::init(const QVector<QPair<XVal, YVal>> &_data) {
-
-    ERR_INIT
-
-    e = ErrorUtils::isNotEmpty(_data); ree;
-
-    QVector<QPair<XVal, YVal>> data = _data;
-
-    const auto sortLogicXAsc
-            = [](const QPair<XVal , YVal> &l, const QPair<double, double> &r){return l.first < r.first;};
-
-    std::sort(data.begin(), data.end(), sortLogicXAsc);
-
-    m_segments = std::min(
-            m_xSegments,
-            static_cast<int>(std::max(1.0, 2.0 * sqrt(data.size() / static_cast<double>(m_minXPredBin))))
-    );
-
-    e = mapXtoY(data); ree;
-
-    ERR_RETURN
-}
-
 Err XYMappermatic::setBinning(int val) {
 
     ERR_INIT
@@ -82,15 +86,204 @@ Err XYMappermatic::setBinning(int val) {
     m_xSegments = val;
     m_minXPredBin = val;
 
-    // qDebug() << "Min prediction bins set to:" << m_minXPredBin;
-
     ERR_RETURN
 }
 
 
 namespace {
 
-    Err spline(
+    Err pavaPchipSpline(
+            const QVector<QPair<XVal , YVal>> &data,
+            int segments,
+            QVector<double> *coeffs,
+            QVector<double> *points
+            ) {
+
+        ERR_INIT
+
+        e = ErrorUtils::isNotEmpty(data); ree;
+
+        const int dataSize = data.size();
+        if (dataSize == 1) {
+            points->resize(1);
+            coeffs->resize(2);
+            (*points)[0] = data[0].first;
+            (*coeffs)[0] = data[0].second;
+            (*coeffs)[1] = 0.0;
+            ERR_RETURN
+        }
+
+        const int numBins = std::max(1, std::min(segments, dataSize / 2));
+        struct Bin {
+            double x;
+            double y;
+            double w;
+        };
+        std::vector<Bin> bins;
+        bins.reserve(static_cast<std::size_t>(numBins + 2));
+
+        std::vector<std::pair<int, int>> binRanges;
+        binRanges.reserve(static_cast<std::size_t>(numBins + 2));
+        for (int b = 0; b < numBins; ++b) {
+            const int start = static_cast<int>((static_cast<long long>(b) * dataSize) / numBins);
+            const int end = static_cast<int>((static_cast<long long>(b + 1) * dataSize) / numBins);
+            if (end <= start) continue;
+            // Split first and last bins at ~30%/70% when large enough so boundary knots
+            // track true gradient-end plateaus without gradient-specific parameters.
+            if (b == 0 && (end - start) >= 20) {
+                const int split = start + std::max(5, (end - start) / 3);
+                binRanges.emplace_back(start, split);
+                binRanges.emplace_back(split, end);
+            } else if (b == numBins - 1 && (end - start) >= 20) {
+                const int split = end - std::max(5, (end - start) / 3);
+                binRanges.emplace_back(start, split);
+                binRanges.emplace_back(split, end);
+            } else {
+                binRanges.emplace_back(start, end);
+            }
+        }
+
+        std::vector<double> tmpX;
+        std::vector<double> tmpY;
+        for (const auto &rg : binRanges) {
+            const int start = rg.first;
+            const int end = rg.second;
+            if (end <= start) continue;
+            tmpX.clear();
+            tmpY.clear();
+            tmpX.reserve(static_cast<std::size_t>(end - start));
+            tmpY.reserve(static_cast<std::size_t>(end - start));
+            for (int idx = start; idx < end; ++idx) {
+                tmpX.push_back(data[idx].first);
+                tmpY.push_back(data[idx].second);
+            }
+            const std::size_t mid = tmpY.size() / 2;
+            std::nth_element(tmpX.begin(), tmpX.begin() + static_cast<std::ptrdiff_t>(mid), tmpX.end());
+            std::nth_element(tmpY.begin(), tmpY.begin() + static_cast<std::ptrdiff_t>(mid), tmpY.end());
+            const double mx = tmpX[mid];
+            const double my = tmpY[mid];
+            const double w = static_cast<double>(end - start);
+            if (!bins.empty() && mx <= bins.back().x + 1e-12) {
+                const double wTot = bins.back().w + w;
+                bins.back().x = (bins.back().x * bins.back().w + mx * w) / wTot;
+                bins.back().y = (bins.back().y * bins.back().w + my * w) / wTot;
+                bins.back().w = wTot;
+            } else {
+                bins.push_back({mx, my, w});
+            }
+        }
+
+        // Weighted Pool Adjacent Violators Algorithm (PAVA) for monotone non-decreasing y(x)
+        struct PavaBlock {
+            double sumW;
+            double sumWX;
+            double sumWY;
+        };
+        std::vector<PavaBlock> pava;
+        pava.reserve(bins.size());
+        for (const Bin &b : bins) {
+            pava.push_back({b.w, b.w * b.x, b.w * b.y});
+            while (pava.size() >= 2) {
+                const auto &last = pava.back();
+                const auto &prev = pava[pava.size() - 2];
+                if ((prev.sumWY / prev.sumW) > (last.sumWY / last.sumW)) {
+                    PavaBlock merged{
+                        prev.sumW + last.sumW,
+                        prev.sumWX + last.sumWX,
+                        prev.sumWY + last.sumWY,
+                    };
+                    pava.pop_back();
+                    pava.back() = merged;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        std::vector<double> px;
+        std::vector<double> py;
+        px.reserve(pava.size());
+        py.reserve(pava.size());
+        for (const PavaBlock &blk : pava) {
+            const double bx = blk.sumWX / blk.sumW;
+            const double by = blk.sumWY / blk.sumW;
+            if (!px.empty() && bx <= px.back() + 1e-12) {
+                py.back() = std::max(py.back(), by);
+            } else {
+                px.push_back(bx);
+                py.push_back(by);
+            }
+        }
+
+        const int m = static_cast<int>(px.size());
+        if (m == 1) {
+            points->resize(1);
+            coeffs->resize(2);
+            (*points)[0] = px[0];
+            (*coeffs)[0] = py[0];
+            (*coeffs)[1] = 0.0;
+            ERR_RETURN
+        }
+
+        // Fritsch-Carlson Monotone PCHIP derivatives
+        std::vector<double> h(static_cast<std::size_t>(m - 1));
+        std::vector<double> delta(static_cast<std::size_t>(m - 1));
+        for (int k = 0; k < m - 1; ++k) {
+            h[static_cast<std::size_t>(k)] = px[static_cast<std::size_t>(k + 1)] - px[static_cast<std::size_t>(k)];
+            delta[static_cast<std::size_t>(k)] = std::max(
+                0.0,
+                (py[static_cast<std::size_t>(k + 1)] - py[static_cast<std::size_t>(k)])
+                    / h[static_cast<std::size_t>(k)]);
+        }
+
+        std::vector<double> deriv(static_cast<std::size_t>(m), 0.0);
+        for (int k = 1; k < m - 1; ++k) {
+            const double dPrev = delta[static_cast<std::size_t>(k - 1)];
+            const double dCurr = delta[static_cast<std::size_t>(k)];
+            if (dPrev <= 0.0 || dCurr <= 0.0) {
+                deriv[static_cast<std::size_t>(k)] = 0.0;
+            } else {
+                const double hPrev = h[static_cast<std::size_t>(k - 1)];
+                const double hCurr = h[static_cast<std::size_t>(k)];
+                const double w1 = 2.0 * hCurr + hPrev;
+                const double w2 = hCurr + 2.0 * hPrev;
+                deriv[static_cast<std::size_t>(k)] = (w1 + w2) / (w1 / dPrev + w2 / dCurr);
+            }
+        }
+
+        if (m == 2) {
+            deriv[0] = delta[0];
+            deriv[1] = delta[0];
+        } else {
+            const double d0 = ((2.0 * h[0] + h[1]) * delta[0] - h[0] * delta[1]) / (h[0] + h[1]);
+            if (delta[0] <= 0.0) {
+                deriv[0] = 0.0;
+            } else {
+                deriv[0] = std::clamp(d0, 0.1 * delta[0], 3.0 * delta[0]);
+            }
+
+            const std::size_t last = static_cast<std::size_t>(m - 2);
+            const double dm = ((2.0 * h[last] + h[last - 1]) * delta[last] - h[last] * delta[last - 1])
+                / (h[last] + h[last - 1]);
+            if (delta[last] <= 0.0) {
+                deriv[static_cast<std::size_t>(m - 1)] = 0.0;
+            } else {
+                deriv[static_cast<std::size_t>(m - 1)] = std::clamp(dm, 0.1 * delta[last], 3.0 * delta[last]);
+            }
+        }
+
+        points->resize(m);
+        coeffs->resize(2 * m);
+        for (int k = 0; k < m; ++k) {
+            (*points)[k] = px[static_cast<std::size_t>(k)];
+            (*coeffs)[2 * k] = py[static_cast<std::size_t>(k)];
+            (*coeffs)[2 * k + 1] = deriv[static_cast<std::size_t>(k)];
+        }
+
+        ERR_RETURN
+    }
+
+    Err sparseQrSpline(
             const QVector<QPair<XVal , YVal>> &data,
             int segments,
             QVector<double> *coeffs,
@@ -150,6 +343,8 @@ namespace {
                 m--;
             }
         }
+        points->resize(m);
+        coeffs->resize(2 * m);
 
         TrL.clear();
 
@@ -199,8 +394,14 @@ namespace {
 
         Eigen::SparseQR <Eigen::SparseMatrix<double>, Eigen::COLAMDOrdering<int> > SQR;
         SQR.compute(A);
+        if (SQR.info() != Eigen::Success) {
+            rrr(eValueError);
+        }
 
         const auto X = SQR.solve(B);
+        if (SQR.info() != Eigen::Success) {
+            rrr(eValueError);
+        }
 
         for (i = 0; i < coeffs->size(); i++) {
             (*coeffs)[i] = X(i);
@@ -264,6 +465,51 @@ namespace {
         ERR_RETURN
     }
 
+    bool isMonotoneSpline(
+            const QVector<double> &coeffs,
+            const QVector<double> &points
+            ) {
+
+        const int m = points.size();
+        if (m < 1 || coeffs.size() != 2 * m) {
+            return false;
+        }
+        for (int i = 0; i < coeffs.size(); ++i) {
+            if (!std::isfinite(coeffs.at(i))) {
+                return false;
+            }
+        }
+        for (int i = 0; i < m; ++i) {
+            if (!std::isfinite(points.at(i))) {
+                return false;
+            }
+            if (i > 0 && points.at(i) <= points.at(i - 1)) {
+                return false;
+            }
+        }
+        if (coeffs.at(1) < 0.0 || coeffs.at((m - 1) * 2 + 1) < 0.0) {
+            return false;
+        }
+        double prevY = coeffs.at(0);
+        constexpr int samplesPerSegment = 32;
+        for (int k = 1; k < m; ++k) {
+            const double x0 = points.at(k - 1);
+            const double x1 = points.at(k);
+            for (int s = 1; s <= samplesPerSegment; ++s) {
+                const double frac = static_cast<double>(s) / static_cast<double>(samplesPerSegment);
+                const double x = x0 + frac * (x1 - x0);
+                double y = 0.0;
+                if (calcSpline(coeffs, points, x, &y) != eNoError || !std::isfinite(y)) {
+                    return false;
+                }
+                if (y < prevY - 1e-6) {
+                    return false;
+                }
+                prevY = y;
+            }
+        }
+        return true;
+    }
 
 }//namespace
 Err XYMappermatic::mapXtoY(const QVector<QPair<XVal, YVal>> &data) {
@@ -277,37 +523,102 @@ Err XYMappermatic::mapXtoY(const QVector<QPair<XVal, YVal>> &data) {
             ErrorUtilsParam::IncludeThreshold
             ); ree;
 
-    e = spline(data, m_segments, &m_coeffs, &m_points); ree;
+    // Step 1: Fit guaranteed-monotone PAVA+PCHIP baseline
+    QVector<double> pavaCoeffs;
+    QVector<double> pavaPoints;
+    e = pavaPchipSpline(data, m_segments, &pavaCoeffs, &pavaPoints); ree;
 
     if (data.size() < minDataPoints) {
+        m_coeffs = std::move(pavaCoeffs);
+        m_points = std::move(pavaPoints);
         ERR_RETURN
     }
 
-    QVector<double> yDiff;
-    QVector<double> yDiffSorted;
-    QVector<QPair<XVal, YVal>> tempData;
-
-    yDiff.reserve(data.size());
-    tempData.reserve(data.size());
-
+    // Step 2: Prune gross RT/IM outliers against the monotone PAVA curve before SparseQR
+    double minY = data.front().second;
+    double maxY = data.front().second;
+    std::vector<double> absRes;
+    absRes.reserve(static_cast<std::size_t>(data.size()));
     for (const QPair<XVal, YVal> &p : data) {
-        double y;
-        e = calcSpline(m_coeffs, m_points, p.first, &y); ree;
-        yDiff.push_back(std::abs(p.second - y));
+        minY = std::min(minY, p.second);
+        maxY = std::max(maxY, p.second);
+        double yPava = 0.0;
+        e = calcSpline(pavaCoeffs, pavaPoints, p.first, &yPava); ree;
+        absRes.push_back(std::abs(p.second - yPava));
+    }
+    std::vector<double> absResSorted = absRes;
+    const std::size_t midIdx = absResSorted.size() / 2;
+    std::nth_element(absResSorted.begin(), absResSorted.begin() + static_cast<std::ptrdiff_t>(midIdx), absResSorted.end());
+    const double mad = absResSorted[midIdx];
+    const double ySpan = std::max(1e-6, maxY - minY);
+    const double outlierThresh = std::max(0.02 * ySpan, 4.5 * 1.4826 * mad);
+
+    QVector<QPair<XVal, YVal>> cleanedData;
+    cleanedData.reserve(data.size());
+    for (int i = 0; i < data.size(); ++i) {
+        if (absRes[static_cast<std::size_t>(i)] <= outlierThresh) {
+            cleanedData.push_back(data.at(i));
+        }
+    }
+    if (cleanedData.size() < std::max(4, data.size() / 2)) {
+        cleanedData = data;
     }
 
-    yDiffSorted = yDiff;
-    std::sort(yDiffSorted.begin(), yDiffSorted.end());
-
-    const double max = yDiffSorted[static_cast<int>(0.8 * yDiffSorted.size())];
-    for (int i = 0; i < data.size(); i++) {
-        if (yDiff[i] <= max + std::numeric_limits<double>::min()) {
-            tempData.push_back(data[i]);
+    // Step 3: Fit smooth 2-pass SparseQR Hermite spline on outlier-pruned anchors
+    const int qrSegments = std::min(
+        m_xSegments,
+        static_cast<int>(std::max(1.0, 2.0 * std::sqrt(cleanedData.size() / static_cast<double>(m_minXPredBin))))
+    );
+    QVector<double> qrCoeffs;
+    QVector<double> qrPoints;
+    Err qrErr = sparseQrSpline(cleanedData, qrSegments, &qrCoeffs, &qrPoints);
+    if (qrErr == eNoError) {
+        QVector<double> yDiff;
+        yDiff.reserve(cleanedData.size());
+        for (const QPair<XVal, YVal> &p : cleanedData) {
+            double y = 0.0;
+            if (calcSpline(qrCoeffs, qrPoints, p.first, &y) != eNoError) {
+                qrErr = eValueError;
+                break;
+            }
+            yDiff.push_back(std::abs(p.second - y));
+        }
+        if (qrErr == eNoError && !yDiff.isEmpty()) {
+            QVector<double> yDiffSorted = yDiff;
+            std::sort(yDiffSorted.begin(), yDiffSorted.end());
+            const double maxKeep = yDiffSorted[static_cast<int>(0.8 * yDiffSorted.size())];
+            QVector<QPair<XVal, YVal>> tempData;
+            tempData.reserve(cleanedData.size());
+            for (int i = 0; i < cleanedData.size(); ++i) {
+                if (yDiff[i] <= maxKeep + std::numeric_limits<double>::min()) {
+                    tempData.push_back(cleanedData.at(i));
+                }
+            }
+            if (tempData.size() >= 4) {
+                const int qrSegments2 = std::min(
+                    m_xSegments,
+                    static_cast<int>(std::max(1.0, 2.0 * std::sqrt(tempData.size() / static_cast<double>(m_minXPredBin))))
+                );
+                QVector<double> qrCoeffs2;
+                QVector<double> qrPoints2;
+                if (sparseQrSpline(tempData, qrSegments2, &qrCoeffs2, &qrPoints2) == eNoError
+                    && isMonotoneSpline(qrCoeffs2, qrPoints2)) {
+                    m_coeffs = std::move(qrCoeffs2);
+                    m_points = std::move(qrPoints2);
+                    ERR_RETURN
+                }
+            }
+        }
+        if (qrErr == eNoError && isMonotoneSpline(qrCoeffs, qrPoints)) {
+            m_coeffs = std::move(qrCoeffs);
+            m_points = std::move(qrPoints);
+            ERR_RETURN
         }
     }
 
-    spline(tempData, m_segments, &m_coeffs, &m_points);
-
+    // Step 4: Guaranteed monotone fallback only if SparseQR inverted
+    m_coeffs = std::move(pavaCoeffs);
+    m_points = std::move(pavaPoints);
     ERR_RETURN
 }
 
@@ -329,6 +640,6 @@ Err XYMappermatic::_splineTestAccess(
         ) {
 
     ERR_INIT
-    e = spline(data, segments, coeffs, points); ree
+    e = pavaPchipSpline(data, segments, coeffs, points); ree
     ERR_RETURN
 }
