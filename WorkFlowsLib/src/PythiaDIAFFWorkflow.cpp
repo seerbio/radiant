@@ -1154,8 +1154,7 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
             ); ree;
     }
 
-    m_pythiaParameters.alignMs1ScanTimes
-        = alignMs1ScanTimes && !msReaderPointerAcc.ptr->hasIonMobility();
+    m_pythiaParameters.alignMs1ScanTimes = alignMs1ScanTimes;
     e = m_targetDecoyCandidatePairScoretron.setPythiaParameters(m_pythiaParameters); ree;
 
     int targetCountBelowFDRThreshold;
