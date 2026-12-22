@@ -560,7 +560,6 @@ public:
                     result.err = e;
                     return result;
                 }
-                result.partition.ownedBatches.push_back(std::move(*ownedBatch));
             }
         }
         catch (const std::exception &ex) {
