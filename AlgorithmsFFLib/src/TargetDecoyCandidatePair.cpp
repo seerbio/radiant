@@ -41,6 +41,18 @@ PeptideStringWithMods TargetDecoyCandidatePair::peptideStringWithMods() const {
 
 namespace {
 
+    int parseFragmentCharge(const QString &ionLabel) {
+        const int caret = ionLabel.indexOf('^');
+        if (caret < 0 || caret + 1 >= ionLabel.size()) {
+            return 1;
+        }
+        int z = 0;
+        for (int i = caret + 1; i < ionLabel.size() && ionLabel.at(i).isDigit(); ++i) {
+            z = z * 10 + ionLabel.at(i).digitValue();
+        }
+        return z >= 1 ? z : 1;
+    }
+
     QVector<MS2Ion> buildMS2Ions(const FragLibReaderRow *flrr) {
 
         const QStringList ionLabelsSplit = flrr->ionLabels.split(S_GLOBAL_SETTINGS.SEPARATOR, Qt::SkipEmptyParts);
@@ -52,7 +64,7 @@ namespace {
             ms2Ion.mz = flrr->mzVals.at(i);
             ms2Ion.intensity = flrr->intensityVals.at(i);
             ms2Ion.ionLabel = ionLabelsSplit.at(i);
-            ms2Ion.charge = ms2Ion.ionLabel.contains("^2") ? 2 : 1;
+            ms2Ion.charge = parseFragmentCharge(ms2Ion.ionLabel);
 
             ms2IonsBuilder.push_back(ms2Ion);
         }
@@ -120,8 +132,6 @@ namespace {
 
         const double nTermDeltaMass = diannMutateAminoAcidToMass.value(peptideString.at(firstIndexToMutate));
         const double cTermDeltaMass = diannMutateAminoAcidToMass.value(peptideString.at(secondIndexToMutate));
-        const double nTermDeltaMassCharge2 = nTermDeltaMass / 2.0;
-        const double cTermDeltaMassCharge2 = cTermDeltaMass / 2.0;
 
         QVector<MS2Ion> ms2IonDecoys;
 
@@ -134,49 +144,23 @@ namespace {
 
             if (ionLableInfo.second.contains('b') || ionLableInfo.second.contains('a')) {
 
-                if (ionLableInfo.second.contains("^2")) {
-
-                    if (ionCrossesResidueMutationBoundary(ionLableInfo.first, firstIndexToMutate, shiftMode)) {
-                        ms2IonDecoy.mz += nTermDeltaMassCharge2;
-                    }
-
-                    if (ionCrossesResidueMutationBoundary(ionLableInfo.first, secondIndexToMutate, shiftMode)) {
-                        ms2IonDecoy.mz += cTermDeltaMassCharge2;
-                    }
+                const double fragCharge = static_cast<double>(parseFragmentCharge(ionLableInfo.second));
+                if (ionCrossesResidueMutationBoundary(ionLableInfo.first, firstIndexToMutate, shiftMode)) {
+                    ms2IonDecoy.mz += nTermDeltaMass / fragCharge;
                 }
-                else {
-
-                    if (ionCrossesResidueMutationBoundary(ionLableInfo.first, firstIndexToMutate, shiftMode)) {
-                        ms2IonDecoy.mz += nTermDeltaMass;
-                    }
-
-                    if (ionCrossesResidueMutationBoundary(ionLableInfo.first, secondIndexToMutate, shiftMode)) {
-                        ms2IonDecoy.mz += cTermDeltaMass;
-                    }
+                if (ionCrossesResidueMutationBoundary(ionLableInfo.first, secondIndexToMutate, shiftMode)) {
+                    ms2IonDecoy.mz += cTermDeltaMass / fragCharge;
                 }
             }
 
             else if (ionLableInfo.second.contains('y')) {
 
-                if (ionLableInfo.second.contains("^2")) {
-
-                    if (ionCrossesResidueMutationBoundary(ionLableInfo.first, firstIndexToMutate, shiftMode)) {
-                        ms2IonDecoy.mz += cTermDeltaMassCharge2; //NOTE: do not static cast to float
-                    }
-
-                    if (ionCrossesResidueMutationBoundary(ionLableInfo.first, secondIndexToMutate, shiftMode)) {
-                        ms2IonDecoy.mz += nTermDeltaMassCharge2; //NOTE: do not static cast to float
-                    }
+                const double fragCharge = static_cast<double>(parseFragmentCharge(ionLableInfo.second));
+                if (ionCrossesResidueMutationBoundary(ionLableInfo.first, firstIndexToMutate, shiftMode)) {
+                    ms2IonDecoy.mz += cTermDeltaMass / fragCharge; //NOTE: do not static cast to float
                 }
-                else {
-
-                    if (ionCrossesResidueMutationBoundary(ionLableInfo.first, firstIndexToMutate, shiftMode)) {
-                        ms2IonDecoy.mz += cTermDeltaMass; //NOTE: do not static cast to float
-                    }
-
-                    if (ionCrossesResidueMutationBoundary(ionLableInfo.first, secondIndexToMutate, shiftMode)) {
-                        ms2IonDecoy.mz += nTermDeltaMass; //NOTE: do not static cast to float
-                    }
+                if (ionCrossesResidueMutationBoundary(ionLableInfo.first, secondIndexToMutate, shiftMode)) {
+                    ms2IonDecoy.mz += nTermDeltaMass / fragCharge; //NOTE: do not static cast to float
                 }
             }
 
