@@ -93,7 +93,23 @@ Error::Err PostNeuralNetCompetition::apply(
         CandidateScores *candidate = candidates->at(index);
         const QString &key = keys.at(index);
         CandidateScores *previous = best.value(key, nullptr);
-        if (previous == nullptr || candidate->classifierScore < previous->classifierScore) {
+        bool take = (previous == nullptr);
+        if (!take) {
+            if (candidate->targetKey != previous->targetKey
+                && candidate->classifierScore <= 0.01
+                && previous->classifierScore <= 0.01
+                && candidate->featuresArray.size() > TargetWindowLocation
+                && previous->featuresArray.size() > TargetWindowLocation) {
+                const float cd = std::abs(candidate->featuresArray.at(TargetWindowLocation));
+                const float pd = std::abs(previous->featuresArray.at(TargetWindowLocation));
+                take = (std::abs(cd - pd) > 1e-3f)
+                    ? (cd < pd)
+                    : (candidate->classifierScore < previous->classifierScore);
+            } else {
+                take = (candidate->classifierScore < previous->classifierScore);
+            }
+        }
+        if (take) {
             best.insert(key, candidate);
         }
     }

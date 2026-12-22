@@ -1235,6 +1235,50 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
                      << "No candidates after post-neural-net competition; skipping result write";
             ERR_RETURN
         }
+    } else {
+        // Always deduplicate overlapping-window precursor copies even when post-NN competition is disabled.
+        const int beforeDedup = candidateScoreClassifierPntrs.size();
+        QHash<QString, CandidateScores*> bestByPrecursor;
+        bestByPrecursor.reserve(beforeDedup);
+        for (CandidateScores *cs : candidateScoreClassifierPntrs) {
+            if (cs == nullptr || cs->targetDecoyCandidatePair == nullptr) continue;
+            const bool isDec = cs->isDecoy || cs->targetDecoyCandidatePair->isDecoy();
+            const PeptideStringWithMods origin = cs->targetDecoyCandidatePair->peptideStringWithMods();
+            const QString reported = cs->isDecoy ? AminoAcids::mutatePenultimatePeptideResidues(origin) : origin;
+            const QString key = (isDec ? QStringLiteral("D|") : QStringLiteral("T|"))
+                + origin + "|" + reported + "|"
+                + QString::number(cs->targetDecoyCandidatePair->charge());
+            CandidateScores *prev = bestByPrecursor.value(key, nullptr);
+            bool take = (prev == nullptr);
+            if (!take) {
+                if (cs->targetKey != prev->targetKey
+                    && cs->classifierScore <= 0.01
+                    && prev->classifierScore <= 0.01
+                    && cs->featuresArray.size() > TargetWindowLocation
+                    && prev->featuresArray.size() > TargetWindowLocation) {
+                    const float cd = std::abs(cs->featuresArray.at(TargetWindowLocation));
+                    const float pd = std::abs(prev->featuresArray.at(TargetWindowLocation));
+                    take = (std::abs(cd - pd) > 1e-3f) ? (cd < pd) : (cs->classifierScore < prev->classifierScore);
+                } else {
+                    take = (cs->classifierScore < prev->classifierScore);
+                }
+            }
+            if (take) bestByPrecursor.insert(key, cs);
+        }
+        QSet<CandidateScores*> keepSet;
+        keepSet.reserve(bestByPrecursor.size());
+        for (CandidateScores *cs : bestByPrecursor) keepSet.insert(cs);
+        QVector<CandidateScores*> deduped;
+        deduped.reserve(keepSet.size());
+        for (CandidateScores *cs : candidateScoreClassifierPntrs) {
+            if (keepSet.contains(cs)) deduped.push_back(cs);
+        }
+        candidateScoreClassifierPntrs = std::move(deduped);
+        if (beforeDedup != candidateScoreClassifierPntrs.size()) {
+            qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed())
+                     << "Precursor deduplication (postNN=0) candidate_rows"
+                     << beforeDedup << "->" << candidateScoreClassifierPntrs.size();
+        }
     }
 
     int targetCountBelowFDRThresholdOnePercent;
