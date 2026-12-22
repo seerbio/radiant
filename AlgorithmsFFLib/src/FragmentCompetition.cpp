@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <numeric>
+#include <utility>
 #include <unordered_map>
 #include <vector>
 
@@ -196,8 +197,10 @@ void resolveSingleChargeRange(
         heads[static_cast<std::size_t>(root)] = idx;
         ++groupSizes[static_cast<std::size_t>(root)];
     }
+    std::vector<std::pair<int, double>> compEvidence;
     for (int root = 0; root < count; ++root) {
         if (groupSizes[static_cast<std::size_t>(root)] < 2) continue;
+        compEvidence.clear();
         int winner = -1;
         double bestEvidence = 0.0;
         for (int idx = heads[static_cast<std::size_t>(root)]; idx >= 0; idx = nextMember[static_cast<std::size_t>(idx)]) {
@@ -221,6 +224,7 @@ void resolveSingleChargeRange(
                 }
                 if (!shared) evidence += candidate.weighted[ion];
             }
+            compEvidence.emplace_back(idx, evidence);
             if (winner < 0 || evidence > bestEvidence
                 || (evidence == bestEvidence && winsTie(candidate, observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + winner)])]]))) {
                 winner = idx;
@@ -228,7 +232,29 @@ void resolveSingleChargeRange(
             }
         }
         if (winner >= 0 && (bestEvidence > 0.0 || retainZeroEvidenceWinner)) {
-            keep[observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + winner)])]].inputIndex] = 1;
+            const Candidate &winCand = observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + winner)])]];
+            int finalWinner = winner;
+            if (winCand.targetDecoyPair != nullptr && bestEvidence > 0.0) {
+                double bestDist = std::abs(winCand.targetWindowLocation);
+                double bestPrio = winCand.priority;
+                for (const auto &entry : compEvidence) {
+                    const Candidate &cand = observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + entry.first)])]];
+                    if (cand.targetDecoyPair != winCand.targetDecoyPair
+                        || cand.isDecoy != winCand.isDecoy
+                        || cand.targetKey == winCand.targetKey
+                        || entry.second < 0.5 * bestEvidence) {
+                        continue;
+                    }
+                    const double candDist = std::abs(cand.targetWindowLocation);
+                    if (candDist < bestDist - 1e-3
+                        || (std::abs(candDist - bestDist) <= 1e-3 && cand.priority > bestPrio)) {
+                        finalWinner = entry.first;
+                        bestDist = candDist;
+                        bestPrio = cand.priority;
+                    }
+                }
+            }
+            keep[observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + finalWinner)])]].inputIndex] = 1;
         }
     }
 }
