@@ -1564,7 +1564,9 @@ namespace {
         bool buildMzMatrix,
         int smoothCount,
         Eigen::MatrixX<float> *matIntensity,
-        Eigen::MatrixX<float> *matMz
+        Eigen::MatrixX<float> *matMz,
+        float imCenter = -1.0f,
+        float imSigma = -1.0f
         ) {
 
         ERR_INIT
@@ -1593,7 +1595,13 @@ namespace {
                 }
 
                 const FrameIndex row = p.scanNumber - frameOffset;
-                matIntensity->coeffRef(row, col) += p.intensity;
+                float weight = 1.0f;
+                if (imCenter > 0.0f && imSigma > 0.0f && p.ionMobilityIndex > 0) {
+                    const float ptIm = static_cast<float>(p.ionMobilityIndex) * 1e-4f;
+                    const float z = (ptIm - imCenter) / imSigma;
+                    weight = std::exp(-0.5f * z * z);
+                }
+                matIntensity->coeffRef(row, col) += p.intensity * weight;
                 if (buildMzMatrix) {
 
                     if (matMz->coeff(row, col) > 0) {
@@ -1785,7 +1793,9 @@ Err CandidateScorertron::initMatricesdAndVecs(
             true,
             smoothCount,
             &matriciesAndVecs->intensityMatrix100,
-            &matriciesAndVecs->mzMatrix100
+            &matriciesAndVecs->mzMatrix100,
+            usedLibraryIonMobilityFilteredMs2 ? calibratedIonMobilityCenter : -1.0f,
+            usedLibraryIonMobilityFilteredMs2 ? std::max(0.005f, (usedIonMobilityMax - usedIonMobilityMin) / 5.0f) : -1.0f
             ); ree;
         // matriciesAndVecs->intensityVec = EigenKernelUtils::convolveVectorWithKernel(
         //     matriciesAndVecs->intensityVec,
@@ -1805,7 +1815,9 @@ Err CandidateScorertron::initMatricesdAndVecs(
             false,
             smoothCount,
             &matriciesAndVecs->intensityMatrix100Shadow,
-            &unused
+            &unused,
+            usedLibraryIonMobilityFilteredMs2 ? calibratedIonMobilityCenter : -1.0f,
+            usedLibraryIonMobilityFilteredMs2 ? std::max(0.005f, (usedIonMobilityMax - usedIonMobilityMin) / 5.0f) : -1.0f
             ); ree;
 
         matriciesAndVecs->intensityMatrix100 = m_pythiaParameters.subtractShadows
@@ -1857,7 +1869,9 @@ Err CandidateScorertron::initMatricesdAndVecs(
             false,
             noSmooths,
             &matriciesAndVecs->intensityMatrix45,
-            &unused
+            &unused,
+            usedLibraryIonMobilityFilteredMs2 ? calibratedIonMobilityCenter : -1.0f,
+            usedLibraryIonMobilityFilteredMs2 ? std::max(0.005f, (usedIonMobilityMax - usedIonMobilityMin) / 5.0f) : -1.0f
             ); ree;
 
         matriciesAndVecs->hasMs2IonMobilityFilteredXicPoints = usedLibraryIonMobilityFilteredMs2;
