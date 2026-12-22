@@ -120,12 +120,27 @@ Err MsCalibratomaticSettertron::buildCalibration(MsCalibratomatic *msCalibratoma
         );
     constexpr int offset = 0;
     QVector<MsScanInfo> uniqueMsScanInfosCalibration;
-    e = PythiaDIAFFWorkflowSharedMethods::buildUniqueMsScanInfosForProcessing(
-        uniqueMsScanInfos,
-        uniqueScanInfosTrainingCount,
-        offset,
-        &uniqueMsScanInfosCalibration
-        ); ree;
+    if (m_msReaderPointerAcc->ptr->hasIonMobility() && uniqueMsScanInfos.size() > 0) {
+        const int totalWins = uniqueMsScanInfos.size();
+        const int targetWins = std::min(totalWins, std::max(8, uniqueScanInfosTrainingCount));
+        uniqueMsScanInfosCalibration.reserve(targetWins);
+        if (targetWins >= totalWins) {
+            uniqueMsScanInfosCalibration = uniqueMsScanInfos;
+        } else {
+            for (int wi = 0; wi < targetWins; ++wi) {
+                const int idx = static_cast<int>(std::llround(
+                    static_cast<double>(wi) * (totalWins - 1) / (targetWins - 1)));
+                uniqueMsScanInfosCalibration.push_back(uniqueMsScanInfos.at(idx));
+            }
+        }
+    } else {
+        e = PythiaDIAFFWorkflowSharedMethods::buildUniqueMsScanInfosForProcessing(
+            uniqueMsScanInfos,
+            uniqueScanInfosTrainingCount,
+            offset,
+            &uniqueMsScanInfosCalibration
+            ); ree;
+    }
 
     QMap<MzTargetKey, QMap<ScanNumber, ScanPoints*>> *diaTargetFramesPntrs
                                         = m_targetDecoyCandidatePairScoretron->diaTargetFrames();
@@ -228,9 +243,12 @@ Err MsCalibratomaticSettertron::buildCalibration(MsCalibratomatic *msCalibratoma
             m_weights = weights;
         }
 
+        const int rtAnchorCount = fdrVsCounts.value(fdrKeyMassCalMS2) >= 200
+            ? fdrVsCounts.value(fdrKeyMassCalMS2)
+            : fdrVsCounts.value(fdrKey);
         e = honeIRTAndMassCalibration(
             &candidateScoresVecBatchPntrs,
-            fdrVsCounts.value(fdrKey),
+            rtAnchorCount,
             fdrVsCounts.value(fdrKeyMassCalMS2)
             ); ree;
 
