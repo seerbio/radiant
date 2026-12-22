@@ -52,7 +52,7 @@ constexpr int kCentroidColumnCount = 20;
 
 #ifdef PYTHIA_HAVE_TIMSREADER
 constexpr size_t kLegacySidecarCentroidMaxPeaks = 20'000;
-constexpr double kLegacySidecarCentroidMzTolerancePpm = 5.0;
+constexpr double kLegacySidecarCentroidMzTolerancePpm = 10.0;
 constexpr double kLegacySidecarCentroidImPctTolerance = 3.0;
 constexpr uint32_t kLegacySidecarCentroidEarlyStopIterations = 200;
 
