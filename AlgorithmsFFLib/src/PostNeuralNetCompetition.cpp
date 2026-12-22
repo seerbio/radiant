@@ -34,7 +34,7 @@ QString precursorKey(const CandidateScores *candidate) {
 } // namespace
 
 Error::Err PostNeuralNetCompetition::apply(
-    int minimumSharedFragments, QVector<CandidateScores*> *candidates) {
+    int minimumSharedFragments, QVector<CandidateScores*> *candidates, bool retainZeroEvidenceWinner) {
     if (candidates == nullptr) return Error::eValueError;
     if (minimumSharedFragments == 0) return Error::eNoError;
     if (minimumSharedFragments < 2 || minimumSharedFragments > 12) return Error::eValueError;
@@ -58,7 +58,7 @@ Error::Err PostNeuralNetCompetition::apply(
         true,
         candidates,
         minimumSharedFragments,
-        FragmentCompetition::TieBreakMetric::ClassifierScore);
+        FragmentCompetition::TieBreakMetric::ClassifierScore, retainZeroEvidenceWinner);
     if (error != Error::eNoError) return error;
 
     const int n = candidates->size();
