@@ -90,16 +90,14 @@ namespace {
         const double rawStDev = MathUtils::stDev(diffs);
         double stDev = rawStDev;
         if (metricType == MetricType::IRT && diffs.size() >= 20) {
-            std::vector<double> sortedDiffs(diffs.begin(), diffs.end());
-            const std::size_t mid = sortedDiffs.size() / 2;
-            std::nth_element(sortedDiffs.begin(), sortedDiffs.begin() + static_cast<std::ptrdiff_t>(mid), sortedDiffs.end());
-            const double med = sortedDiffs[mid];
+            const double med = MathUtils::median(diffs);
             std::vector<double> absDevs;
-            absDevs.reserve(sortedDiffs.size());
+            absDevs.reserve(static_cast<std::size_t>(diffs.size()));
             for (double d : diffs) {
                 absDevs.push_back(std::abs(d - med));
             }
-            const std::size_t p99Idx = std::min(absDevs.size() - 1, static_cast<std::size_t>(std::floor(0.99 * static_cast<double>(absDevs.size() - 1))));
+            const std::size_t p99Rank = static_cast<std::size_t>(std::ceil(0.99 * static_cast<double>(absDevs.size())));
+            const std::size_t p99Idx = std::min(absDevs.size() - 1, p99Rank > 0 ? p99Rank - 1 : 0);
             std::nth_element(absDevs.begin(), absDevs.begin() + static_cast<std::ptrdiff_t>(p99Idx), absDevs.end());
             const double cappedStDev = absDevs[p99Idx] / 2.0;
             if (cappedStDev > 0.0 && cappedStDev < stDev) {
