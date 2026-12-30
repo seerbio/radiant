@@ -166,12 +166,43 @@ void PythiaDIAFFWorkflowTests::postNnDisabledDeduplicationRetainsCloserWindowAnd
     // Recomputed tied +1 q-values and decoyRatios on deduplicated (2 targets, 1 decoy) population:
     // Block 0 (2 targets, 0 decoys): q = (0+1)/2 = 0.5, decoyRatio = 0/2 = 0.0
     // Block 1 (2 targets, 1 decoy):  q = min(1.0, (1+1)/2) = 1.0, decoyRatio = 1/2 = 0.5
+    QVERIFY(std::is_sorted(
+        rows.begin(), rows.end(), &PythiaDIAFFWorkflow::classifierScoreBucketLess));
     QVERIFY(std::abs(targetTied.scores.qValue - 0.5) < 1e-9);
     QVERIFY(std::abs(targetNear.qValue - 0.5) < 1e-9);
     QVERIFY(std::abs(targetTied.scores.decoyRatio - 0.0) < 1e-9);
     QVERIFY(std::abs(targetNear.decoyRatio - 0.0) < 1e-9);
     QVERIFY(std::abs(decoyNear.qValue - 1.0) < 1e-9);
     QVERIFY(std::abs(decoyNear.decoyRatio - 0.5) < 1e-9);
+
+    // Non-transitive tSame chain (0, 0.75*tol, 1.5*tol) must remain strictly ordered under
+    // the shared bucketed comparator.
+    const double tol = static_cast<double>(S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL);
+    CompetitionCandidateFixture chainA("PEPTIDEG", {300, 400, 500, 600, 710});
+    chainA.scores.targetKey = "win_505_515";
+    chainA.scores.classifierScore = 0.0;
+    chainA.scores.discriminantScore = 10.0;
+    CandidateScores chainADup = chainA.scores;
+    chainADup.targetKey = "win_500_510";
+    chainADup.featuresArray[TargetWindowLocation] = 0.45f;
+
+    CompetitionCandidateFixture chainB("PEPTIDEH", {300, 400, 500, 600, 720});
+    chainB.scores.targetKey = "win_505_515";
+    chainB.scores.classifierScore = 0.75 * tol;
+    chainB.scores.discriminantScore = 1.0;
+
+    CompetitionCandidateFixture chainC("PEPTIDEI", {300, 400, 500, 600, 730});
+    chainC.scores.targetKey = "win_505_515";
+    chainC.scores.classifierScore = 1.5 * tol;
+    chainC.scores.discriminantScore = 100.0;
+
+    QVector<CandidateScores*> chainRows = {
+        &chainC.scores, &chainADup, &chainB.scores, &chainA.scores
+    };
+    PythiaDIAFFWorkflow::deduplicateOverlappingWindowCandidates(&chainRows);
+    QCOMPARE(chainRows.size(), 3);
+    QVERIFY(std::is_sorted(
+        chainRows.begin(), chainRows.end(), &PythiaDIAFFWorkflow::classifierScoreBucketLess));
 }
 
 QTEST_MAIN(PythiaDIAFFWorkflowTests)

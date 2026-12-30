@@ -1218,6 +1218,7 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
 
     const bool postNeuralNetCompetition =
         m_pythiaParameters.postNeuralNetSharedFragments > 0;
+    bool deduplicatedCandidates = false;
     if (postNeuralNetCompetition) {
         const int before = candidateScoreClassifierPntrs.size();
         e = PostNeuralNetCompetition::apply(
@@ -1237,8 +1238,11 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
         }
     } else {
         const int beforeDedup = candidateScoreClassifierPntrs.size();
-        deduplicateOverlappingWindowCandidates(&candidateScoreClassifierPntrs);
-        if (beforeDedup != candidateScoreClassifierPntrs.size()) {
+        deduplicateOverlappingWindowCandidates(
+            &candidateScoreClassifierPntrs,
+            !usedDiscriminantFallback);
+        deduplicatedCandidates = (beforeDedup != candidateScoreClassifierPntrs.size());
+        if (deduplicatedCandidates) {
             qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed())
                      << "Precursor deduplication (postNN=0) candidate_rows"
                      << beforeDedup << "->" << candidateScoreClassifierPntrs.size();
@@ -1282,6 +1286,11 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
                 }
                 return l->discriminantScore > r->discriminantScore;
             })
+        : deduplicatedCandidates
+        ? std::is_sorted(
+            candidateScoreClassifierPntrs.begin(),
+            candidateScoreClassifierPntrs.end(),
+            &PythiaDIAFFWorkflow::classifierScoreBucketLess)
         : std::is_sorted(
             candidateScoreClassifierPntrs.begin(),
             candidateScoreClassifierPntrs.end(),
@@ -2382,7 +2391,25 @@ Err PythiaDIAFFWorkflow::applyFragmentCompetition(QVector<CandidateScores*> *can
     ERR_RETURN
 }
 
-void PythiaDIAFFWorkflow::deduplicateOverlappingWindowCandidates(QVector<CandidateScores*> *candidates) {
+double PythiaDIAFFWorkflow::classifierScoreBucketKey(double score) {
+    const double tol = static_cast<double>(S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL);
+    return std::isfinite(score) ? std::round(score / tol) : score;
+}
+
+bool PythiaDIAFFWorkflow::classifierScoreBucketLess(
+        const CandidateScores *left,
+        const CandidateScores *right) {
+    const double leftBucket = classifierScoreBucketKey(left->classifierScore);
+    const double rightBucket = classifierScoreBucketKey(right->classifierScore);
+    if (leftBucket != rightBucket) {
+        return leftBucket < rightBucket;
+    }
+    return left->discriminantScore > right->discriminantScore;
+}
+
+void PythiaDIAFFWorkflow::deduplicateOverlappingWindowCandidates(
+        QVector<CandidateScores*> *candidates,
+        bool sortByClassifierScore) {
     if (candidates == nullptr || candidates->isEmpty()) return;
     const int beforeDedup = candidates->size();
     QHash<QString, CandidateScores*> bestByPrecursor;
@@ -2421,42 +2448,30 @@ void PythiaDIAFFWorkflow::deduplicateOverlappingWindowCandidates(QVector<Candida
         if (keepSet.contains(cs)) deduped.push_back(cs);
     }
     *candidates = std::move(deduped);
-    if (beforeDedup != candidates->size()) {
+    if (beforeDedup != candidates->size() && sortByClassifierScore) {
         // Recompute precursor q-values and decoy ratios on the deduplicated candidate list so
         // removed overlapping-window copies do not distort reported FDR.
         const auto isDedupDecoy = [](const CandidateScores *cs) {
             return cs->isDecoy || cs->targetDecoyCandidatePair->isDecoy();
         };
-        // Two-stage strict-weak-ordering sort: exact ascending classifierScore first, then
-        // descending discriminantScore within each tSame tie block.
+        // Sort and group by a single quantized bucket key so tie blocks and validation share
+        // one transitive strict weak ordering.
         std::stable_sort(
             candidates->begin(),
             candidates->end(),
-            [](const CandidateScores *left, const CandidateScores *right) {
-                return left->classifierScore < right->classifierScore;
-            });
+            &PythiaDIAFFWorkflow::classifierScoreBucketLess);
         struct DedupBlock { int begin, end, decoys; double q; };
         std::vector<DedupBlock> blocks;
         int targets = 0;
         int decoys = 0;
         const int nDedup = candidates->size();
         for (int begin = 0; begin < nDedup;) {
+            const double bucketKey = classifierScoreBucketKey((*candidates)[begin]->classifierScore);
             int end = begin;
             while (end < nDedup
-                   && MathUtils::tSame(
-                          (*candidates)[end]->classifierScore,
-                          (*candidates)[begin]->classifierScore,
-                          S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
+                   && classifierScoreBucketKey((*candidates)[end]->classifierScore) == bucketKey) {
                 isDedupDecoy((*candidates)[end]) ? ++decoys : ++targets;
                 ++end;
-            }
-            if (end - begin > 1) {
-                std::stable_sort(
-                    candidates->begin() + begin,
-                    candidates->begin() + end,
-                    [](const CandidateScores *left, const CandidateScores *right) {
-                        return left->discriminantScore > right->discriminantScore;
-                    });
             }
             blocks.push_back({begin, end, decoys,
                 std::min(1.0, (decoys + 1.0) / std::max(targets, 1))});
