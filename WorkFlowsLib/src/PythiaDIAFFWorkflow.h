@@ -111,6 +111,13 @@ private:
 
     Err applyFragmentCompetition(QVector<CandidateScores*> *candidates) const;
 
+    static Err filterScoredCandidatesForNeuralNet(
+        int minMs2FragCount,
+        int neuralNetCandidateLimit,
+        bool stratifyByTargetKey,
+        QVector<CandidateScores*> *candidateScoresTargetsAndDecoys
+        );
+
     Err applyNeuralNetClassifier(
         const QVector<CandidateScores*> &candidateScoresTargetsAndDecoys,
         const QString &msDataFilePath,

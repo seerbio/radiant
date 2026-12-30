@@ -25,6 +25,7 @@ private slots:
 
     void competitionToggle_data();
     void competitionToggle();
+    void preNnCosineSimGateBoundary();
 
 
 };
@@ -114,6 +115,31 @@ void PythiaDIAFFWorkflowTests::competitionToggle() {
     QCOMPARE(rows.size(), enabled ? 1 : 2);
     QCOMPARE(rows.contains(&weak.scores), !enabled);
     QVERIFY(rows.contains(&strong.scores));
+}
+
+void PythiaDIAFFWorkflowTests::preNnCosineSimGateBoundary() {
+    CompetitionCandidateFixture below("PEPTIDEK", {300, 400, 500, 600, 700});
+    CompetitionCandidateFixture exact("PEPTIDER", {300, 400, 500, 600, 800});
+    CompetitionCandidateFixture above("PEPTIDEA", {300, 400, 500, 600, 900});
+    CompetitionCandidateFixture decoy("PEPTIDEV", {300, 400, 500, 600, 950});
+    decoy.scores.isDecoy = true;
+
+    below.scores.featuresArray[CosineSimSum100] = 1.99f;
+    exact.scores.featuresArray[CosineSimSum100] = 2.00f;
+    above.scores.featuresArray[CosineSimSum100] = 2.01f;
+    decoy.scores.featuresArray[CosineSimSum100] = 2.00f;
+
+    below.scores.discriminantScore = 5.0;
+    exact.scores.discriminantScore = 4.0;
+    above.scores.discriminantScore = 3.0;
+    decoy.scores.discriminantScore = 1.0;
+
+    QVector<CandidateScores*> rows = {&below.scores, &exact.scores, &above.scores, &decoy.scores};
+    QCOMPARE(PythiaDIAFFWorkflow::filterScoredCandidatesForNeuralNet(4, 100, false, &rows), eNoError);
+    QVERIFY(!rows.contains(&below.scores));
+    QVERIFY(rows.contains(&exact.scores));
+    QVERIFY(rows.contains(&above.scores));
+    QVERIFY(rows.contains(&decoy.scores));
 }
 
 QTEST_MAIN(PythiaDIAFFWorkflowTests)
