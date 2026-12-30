@@ -169,10 +169,31 @@ void resolveSingleChargeRange(
     auto &keep = *retained;
     const int count = rangeEnd - rangeStart;
     if (count < 2) return;
+    struct PairWindowKey {
+        const void *pair;
+        bool isDecoy;
+        bool operator==(const PairWindowKey &other) const {
+            return pair == other.pair && isDecoy == other.isDecoy;
+        }
+    };
+    struct PairWindowKeyHash {
+        std::size_t operator()(const PairWindowKey &k) const {
+            return std::hash<const void *>{}(k.pair) ^ (k.isDecoy ? 0x9e3779b9u : 0u);
+        }
+    };
+
     std::vector<int> parents(static_cast<std::size_t>(count));
     std::iota(parents.begin(), parents.end(), 0);
-    std::vector<std::vector<int>> members(static_cast<std::size_t>(count));
-    for (int i = 0; i < count; ++i) members[static_cast<std::size_t>(i)].push_back(i);
+    std::vector<std::unordered_map<PairWindowKey, QString, PairWindowKeyHash>> componentWindows(
+        static_cast<std::size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        const Candidate &cand = observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + i)])]];
+        if (cand.targetDecoyPair != nullptr) {
+            componentWindows[static_cast<std::size_t>(i)].emplace(
+                PairWindowKey{cand.targetDecoyPair, cand.isDecoy},
+                cand.targetKey);
+        }
+    }
 
     const auto isSamePairCrossWindow = [](const Candidate &a, const Candidate &b) {
         return a.targetDecoyPair != nullptr
@@ -197,31 +218,31 @@ void resolveSingleChargeRange(
             const int secondRoot = findRoot(next, &parents);
             if (firstRoot == secondRoot) continue;
             // Prevent transitive self-competition across overlapping windows:
-            // never merge two components that would place same-pair copies from
-            // different DIA windows into the same competition group.
-            bool wouldSelfCompete = false;
-            for (int aPos : members[static_cast<std::size_t>(firstRoot)]) {
-                const Candidate &candA = observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + aPos)])]];
-                if (candA.targetDecoyPair == nullptr) continue;
-                for (int bPos : members[static_cast<std::size_t>(secondRoot)]) {
-                    const Candidate &candB = observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + bPos)])]];
-                    if (isSamePairCrossWindow(candA, candB)) {
-                        wouldSelfCompete = true;
-                        break;
-                    }
-                }
-                if (wouldSelfCompete) break;
-            }
-            if (wouldSelfCompete) continue;
+            // track each component's (targetDecoyPair, isDecoy) -> targetKey and
+            // reject conflicting merges by scanning only the smaller component map.
             int keepRoot = firstRoot;
             int mergeRoot = secondRoot;
-            if (members[static_cast<std::size_t>(keepRoot)].size() < members[static_cast<std::size_t>(mergeRoot)].size()) {
+            if (componentWindows[static_cast<std::size_t>(keepRoot)].size()
+                < componentWindows[static_cast<std::size_t>(mergeRoot)].size()) {
                 std::swap(keepRoot, mergeRoot);
             }
+            const auto &larger = componentWindows[static_cast<std::size_t>(keepRoot)];
+            const auto &smaller = componentWindows[static_cast<std::size_t>(mergeRoot)];
+            bool wouldSelfCompete = false;
+            for (const auto &entry : smaller) {
+                const auto it = larger.find(entry.first);
+                if (it != larger.end() && it->second != entry.second) {
+                    wouldSelfCompete = true;
+                    break;
+                }
+            }
+            if (wouldSelfCompete) continue;
             parents[static_cast<std::size_t>(mergeRoot)] = keepRoot;
-            auto &dst = members[static_cast<std::size_t>(keepRoot)];
-            auto &src = members[static_cast<std::size_t>(mergeRoot)];
-            dst.insert(dst.end(), src.begin(), src.end());
+            auto &dst = componentWindows[static_cast<std::size_t>(keepRoot)];
+            auto &src = componentWindows[static_cast<std::size_t>(mergeRoot)];
+            for (auto &entry : src) {
+                dst.emplace(entry.first, std::move(entry.second));
+            }
             src.clear();
         }
     }
