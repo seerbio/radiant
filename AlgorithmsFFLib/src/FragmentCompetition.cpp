@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <numeric>
+#include <utility>
 #include <unordered_map>
 #include <vector>
 
@@ -25,6 +26,9 @@ struct Candidate {
     double priority;
     QString peptide;
     int inputIndex;
+    const TargetDecoyCandidatePair *targetDecoyPair = nullptr;
+    QString targetKey;
+    double targetWindowLocation = 0.0;
     double mass;
     double charge;
     double apex;
@@ -195,8 +199,10 @@ void resolveSingleChargeRange(
         heads[static_cast<std::size_t>(root)] = idx;
         ++groupSizes[static_cast<std::size_t>(root)];
     }
+    std::vector<std::pair<int, double>> compEvidence;
     for (int root = 0; root < count; ++root) {
         if (groupSizes[static_cast<std::size_t>(root)] < 2) continue;
+        compEvidence.clear();
         int winner = -1;
         double bestEvidence = 0.0;
         for (int idx = heads[static_cast<std::size_t>(root)]; idx >= 0; idx = nextMember[static_cast<std::size_t>(idx)]) {
@@ -210,7 +216,14 @@ void resolveSingleChargeRange(
                 for (int other = heads[static_cast<std::size_t>(root)]; other >= 0 && !shared; other = nextMember[static_cast<std::size_t>(other)]) {
                     if (other == idx) continue;
                     const int otherOrigLocal = ordered[static_cast<std::size_t>(rangeStart + other)];
-                    for (double mz : observed[bucketIndices[static_cast<std::size_t>(otherOrigLocal)]].searched) {
+                    const Candidate &otherCand = observed[bucketIndices[static_cast<std::size_t>(otherOrigLocal)]];
+                    if (candidate.targetDecoyPair != nullptr
+                        && candidate.targetDecoyPair == otherCand.targetDecoyPair
+                        && candidate.isDecoy == otherCand.isDecoy
+                        && candidate.targetKey != otherCand.targetKey) {
+                        continue;
+                    }
+                    for (double mz : otherCand.searched) {
                         if (std::isfinite(mz) && mz > 0.0
                             && fragmentsMatch(candidate.searched[ion], mz)) {
                             shared = true;
@@ -220,6 +233,7 @@ void resolveSingleChargeRange(
                 }
                 if (!shared) evidence += candidate.weighted[ion];
             }
+            compEvidence.emplace_back(idx, evidence);
             if (winner < 0 || evidence > bestEvidence
                 || (evidence == bestEvidence && winsTie(candidate, observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + winner)])]]))) {
                 winner = idx;
@@ -227,7 +241,29 @@ void resolveSingleChargeRange(
             }
         }
         if (winner >= 0 && bestEvidence > 0.0) {
-            keep[observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + winner)])]].inputIndex] = 1;
+            const Candidate &winCand = observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + winner)])]];
+            int finalWinner = winner;
+            if (winCand.targetDecoyPair != nullptr && bestEvidence > 0.0) {
+                double bestDist = std::abs(winCand.targetWindowLocation);
+                double bestPrio = winCand.priority;
+                for (const auto &entry : compEvidence) {
+                    const Candidate &cand = observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + entry.first)])]];
+                    if (cand.targetDecoyPair != winCand.targetDecoyPair
+                        || cand.isDecoy != winCand.isDecoy
+                        || cand.targetKey == winCand.targetKey
+                        || entry.second < 0.5 * bestEvidence) {
+                        continue;
+                    }
+                    const double candDist = std::abs(cand.targetWindowLocation);
+                    if (candDist < bestDist - 1e-3
+                        || (std::abs(candDist - bestDist) <= 1e-3 && cand.priority > bestPrio)) {
+                        finalWinner = entry.first;
+                        bestDist = candDist;
+                        bestPrio = cand.priority;
+                    }
+                }
+            }
+            keep[observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + finalWinner)])]].inputIndex] = 1;
         }
     }
 }
@@ -354,7 +390,11 @@ bool readCandidate(
         e.intensity[ion] = scores.integrations.at(ion);
         e.cosine[ion] = scores.featuresArray.at(CosineSimToAnchor1 + ion);
     }
-    return readEvidence(e, inputIndex, candidate);
+    if (!readEvidence(e, inputIndex, candidate)) return false;
+    candidate->targetDecoyPair = scores.targetDecoyCandidatePair;
+    candidate->targetKey = scores.targetKey;
+    candidate->targetWindowLocation = scores.featuresArray.at(TargetWindowLocation);
+    return true;
 }
 
 } // namespace

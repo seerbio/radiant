@@ -111,6 +111,12 @@ private:
 
     Err applyFragmentCompetition(QVector<CandidateScores*> *candidates) const;
 
+    static double classifierScoreBucketKey(double score);
+    static bool classifierScoreBucketLess(const CandidateScores *left, const CandidateScores *right);
+    static void deduplicateOverlappingWindowCandidates(
+        QVector<CandidateScores*> *candidates,
+        bool sortByClassifierScore = true);
+
     Err applyNeuralNetClassifier(
         const QVector<CandidateScores*> &candidateScoresTargetsAndDecoys,
         const QString &msDataFilePath,
