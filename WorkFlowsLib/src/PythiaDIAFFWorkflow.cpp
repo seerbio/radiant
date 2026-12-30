@@ -150,10 +150,14 @@ namespace {
 
         e = ErrorUtils::isFalse(candidateScoresTargetsAndDecoys->isEmpty()); ree;
 
-        const auto terminatorLogic = [minMs2FragCount](CandidateScores *cs) {
+        // CosineSimSum100 sums per-fragment cosine similarities (<= 1.0 each), so
+        // requiring >= 0.5 * minMs2FragCount lets minMs2FragCount correlated fragments
+        // reach neural-net scoring rather than requiring perfect r=1.0 per fragment.
+        const float minCosineSimSum = 0.5f * static_cast<float>(minMs2FragCount);
+        const auto terminatorLogic = [minCosineSimSum](CandidateScores *cs) {
             const float cosineSimSum100 = cs->featuresArray.isEmpty()
                 ? 0.0f : cs->featuresArray[CosineSimSum100];
-            return cosineSimSum100 < static_cast<float>(minMs2FragCount);
+            return cosineSimSum100 < minCosineSimSum;
         };
         const auto terminator = std::remove_if(
         	candidateScoresTargetsAndDecoys->begin(),
