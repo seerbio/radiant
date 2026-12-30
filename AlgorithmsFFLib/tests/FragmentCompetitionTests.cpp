@@ -46,6 +46,7 @@ private Q_SLOTS:
     void skipsNoPeakPlaceholders();
     void rejectsMalformedObservedRowsWithoutMutation();
     void retainsPrecomputedEvidence();
+    void skipsDirectAndTransitiveCrossWindowSelfCompetition();
 };
 
 void FragmentCompetitionTests::unsharedEvidenceBeatsScoresAndLabels() {
@@ -262,6 +263,32 @@ void FragmentCompetitionTests::retainsPrecomputedEvidence() {
     QVector<int> retained = {-1};
     QCOMPARE(FragmentCompetition::retainEvidence(evidence, 4, &retained), eNoError);
     QCOMPARE(retained, QVector<int>({1}));
+}
+
+void FragmentCompetitionTests::skipsDirectAndTransitiveCrossWindowSelfCompetition() {
+    // Direct case: same TargetDecoyCandidatePair in two overlapping windows must both survive.
+    CompetitionCandidateFixture winA("PEPTIDEK", {300, 400, 500, 600, 700});
+    winA.scores.targetKey = "win_500_510";
+    CandidateScores winBScores = winA.scores;
+    winBScores.targetKey = "win_505_515";
+    {
+        QVector<CandidateScores*> rows = {&winA.scores, &winBScores};
+        QCOMPARE(FragmentCompetition::removeCompetingCandidates(true, &rows), eNoError);
+        QCOMPARE(rows, QVector<CandidateScores*>({&winA.scores, &winBScores}));
+    }
+
+    // Transitive case: third candidate C shares fragments with both winA and winB.
+    // winA and winB must never be merged into the same component and eliminate each other.
+    CompetitionCandidateFixture third("PEPTIDER", {300, 400, 500, 600, 800});
+    third.scores.targetKey = "win_500_510";
+    third.scores.integrations[4] = 0.0f; // weaker than winA/winB
+    {
+        QVector<CandidateScores*> rows = {&winA.scores, &third.scores, &winBScores};
+        QCOMPARE(FragmentCompetition::removeCompetingCandidates(true, &rows), eNoError);
+        QVERIFY(rows.contains(&winA.scores));
+        QVERIFY(rows.contains(&winBScores));
+        QVERIFY(!rows.contains(&third.scores));
+    }
 }
 
 QTEST_MAIN(FragmentCompetitionTests)

@@ -171,6 +171,15 @@ void resolveSingleChargeRange(
     if (count < 2) return;
     std::vector<int> parents(static_cast<std::size_t>(count));
     std::iota(parents.begin(), parents.end(), 0);
+    std::vector<std::vector<int>> members(static_cast<std::size_t>(count));
+    for (int i = 0; i < count; ++i) members[static_cast<std::size_t>(i)].push_back(i);
+
+    const auto isSamePairCrossWindow = [](const Candidate &a, const Candidate &b) {
+        return a.targetDecoyPair != nullptr
+            && a.targetDecoyPair == b.targetDecoyPair
+            && a.isDecoy == b.isDecoy
+            && a.targetKey != b.targetKey;
+    };
 
     for (int pos = 0; pos < count; ++pos) {
         const int firstLocal = ordered[static_cast<std::size_t>(rangeStart + pos)];
@@ -180,16 +189,40 @@ void resolveSingleChargeRange(
             const int secondLocal = ordered[static_cast<std::size_t>(rangeStart + next)];
             const Candidate &second = observed[bucketIndices[static_cast<std::size_t>(secondLocal)]];
             if (second.mass > maximumMass) break;
-            if (first.targetDecoyPair != nullptr
-                && first.targetDecoyPair == second.targetDecoyPair
-                && first.isDecoy == second.isDecoy
-                && first.targetKey != second.targetKey) continue;
+            if (isSamePairCrossWindow(first, second)) continue;
             if (std::abs(first.apex - second.apex)
                 > maximumApexWidthFraction * std::min(first.width, second.width)) continue;
             if (!shareEnoughFragments(first, second, minimumSharedFragments)) continue;
             const int firstRoot = findRoot(pos, &parents);
             const int secondRoot = findRoot(next, &parents);
-            if (firstRoot != secondRoot) parents[secondRoot] = firstRoot;
+            if (firstRoot == secondRoot) continue;
+            // Prevent transitive self-competition across overlapping windows:
+            // never merge two components that would place same-pair copies from
+            // different DIA windows into the same competition group.
+            bool wouldSelfCompete = false;
+            for (int aPos : members[static_cast<std::size_t>(firstRoot)]) {
+                const Candidate &candA = observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + aPos)])]];
+                if (candA.targetDecoyPair == nullptr) continue;
+                for (int bPos : members[static_cast<std::size_t>(secondRoot)]) {
+                    const Candidate &candB = observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + bPos)])]];
+                    if (isSamePairCrossWindow(candA, candB)) {
+                        wouldSelfCompete = true;
+                        break;
+                    }
+                }
+                if (wouldSelfCompete) break;
+            }
+            if (wouldSelfCompete) continue;
+            int keepRoot = firstRoot;
+            int mergeRoot = secondRoot;
+            if (members[static_cast<std::size_t>(keepRoot)].size() < members[static_cast<std::size_t>(mergeRoot)].size()) {
+                std::swap(keepRoot, mergeRoot);
+            }
+            parents[static_cast<std::size_t>(mergeRoot)] = keepRoot;
+            auto &dst = members[static_cast<std::size_t>(keepRoot)];
+            auto &src = members[static_cast<std::size_t>(mergeRoot)];
+            dst.insert(dst.end(), src.begin(), src.end());
+            src.clear();
         }
     }
 
