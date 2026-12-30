@@ -21,7 +21,7 @@ class WORKFLOWSLIB_EXPORTS OptimizeMassAccuracyPPMSettertron {
 public:
 
     OptimizeMassAccuracyPPMSettertron();
-    ~OptimizeMassAccuracyPPMSettertron() = default;
+    ~OptimizeMassAccuracyPPMSettertron();
 
     Err initExec(
         const QVector<Features> &optimzeFeatures,

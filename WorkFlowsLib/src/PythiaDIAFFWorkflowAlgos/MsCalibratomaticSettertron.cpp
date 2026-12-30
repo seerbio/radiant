@@ -28,6 +28,14 @@ MsCalibratomaticSettertron::MsCalibratomaticSettertron()
 , m_fdrWeightedMean(0)
 {}
 
+MsCalibratomaticSettertron::~MsCalibratomaticSettertron() {
+    if (m_msReaderPointerAcc != nullptr
+        && m_msReaderPointerAcc->useLazyLoading()
+        && m_targetDecoyCandidatePairScoretron != nullptr) {
+        m_targetDecoyCandidatePairScoretron->clearLazyTargetFrames();
+    }
+}
+
 Err MsCalibratomaticSettertron::init(
     const QVector<Features> &featuresCalibration,
     PythiaParameters *pythiaParameters,

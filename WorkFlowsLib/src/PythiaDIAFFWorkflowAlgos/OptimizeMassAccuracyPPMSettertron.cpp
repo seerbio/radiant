@@ -26,6 +26,14 @@ OptimizeMassAccuracyPPMSettertron::OptimizeMassAccuracyPPMSettertron()
 , m_targetDecoyPairPntrs(nullptr)
 {}
 
+OptimizeMassAccuracyPPMSettertron::~OptimizeMassAccuracyPPMSettertron() {
+    if (m_msReaderPointerAcc != nullptr
+        && m_msReaderPointerAcc->useLazyLoading()
+        && m_targetDecoyCandidatePairScoretron != nullptr) {
+        m_targetDecoyCandidatePairScoretron->clearLazyTargetFrames();
+    }
+}
+
 Err OptimizeMassAccuracyPPMSettertron::initExec(
     const QVector<Features> &optimzeFeatures,
     MsReaderPointerAcc *msReaderPointerAcc,

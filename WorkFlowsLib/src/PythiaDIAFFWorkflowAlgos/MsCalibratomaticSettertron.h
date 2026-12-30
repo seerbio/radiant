@@ -26,7 +26,7 @@ public:
     friend class MsCalibratomaticSettertronTests;
 
     MsCalibratomaticSettertron();
-    ~MsCalibratomaticSettertron() = default;
+    ~MsCalibratomaticSettertron();
 
     Err init(
         const QVector<Features> &featuresCalibration,
