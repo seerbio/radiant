@@ -278,7 +278,7 @@ void FragmentCompetitionTests::skipsDirectAndTransitiveCrossWindowSelfCompetitio
     }
 
     // Transitive case: third candidate C shares fragments with both winA and winB.
-    // winA and winB must never be merged into the same component and eliminate each other.
+    // winA and winB must both survive while weaker C is eliminated.
     CompetitionCandidateFixture third("PEPTIDER", {300, 400, 500, 600, 800});
     third.scores.targetKey = "win_500_510";
     third.scores.integrations[4] = 0.0f; // weaker than winA/winB
@@ -289,6 +289,26 @@ void FragmentCompetitionTests::skipsDirectAndTransitiveCrossWindowSelfCompetitio
         QVERIFY(rows.contains(&winBScores));
         QVERIFY(!rows.contains(&third.scores));
     }
+
+    // Stronger competitor Q sharing fragments with C must still eliminate C (no dropped edge).
+    CompetitionCandidateFixture stronger("PEPTIDEL", {300, 400, 500, 600, 900});
+    stronger.scores.targetKey = "win_505_515";
+    stronger.scores.integrations[4] = 10000.0f;
+    {
+        QVector<CandidateScores*> rows = {&winA.scores, &third.scores, &winBScores, &stronger.scores};
+        QCOMPARE(FragmentCompetition::removeCompetingCandidates(true, &rows), eNoError);
+        QCOMPARE(rows, QVector<CandidateScores*>({&stronger.scores}));
+    }
+
+    // Public retainEvidence API honors the same cross-window pair identity.
+    FragmentCompetition::Evidence evA = evidenceFor(winA);
+    evA.targetDecoyPair = winA.scores.targetDecoyCandidatePair;
+    evA.targetKey = "win_500_510";
+    FragmentCompetition::Evidence evB = evA;
+    evB.targetKey = "win_505_515";
+    QVector<int> retained;
+    QCOMPARE(FragmentCompetition::retainEvidence({evA, evB}, 4, &retained), eNoError);
+    QCOMPARE(retained, QVector<int>({0, 1}));
 }
 
 QTEST_MAIN(FragmentCompetitionTests)

@@ -69,6 +69,8 @@ bool readEvidence(const FragmentCompetition::Evidence &e, int inputIndex, Candid
     candidate->priority = e.priority;
     candidate->peptide = e.reportedPeptide;
     candidate->isDecoy = e.isDecoy;
+    candidate->targetDecoyPair = e.targetDecoyPair;
+    candidate->targetKey = e.targetKey;
     if (!std::isfinite(e.mass) || e.mass <= 0.0
         || !std::isfinite(e.charge) || e.charge <= 0.0
         || e.charge != std::floor(e.charge)
@@ -169,31 +171,8 @@ void resolveSingleChargeRange(
     auto &keep = *retained;
     const int count = rangeEnd - rangeStart;
     if (count < 2) return;
-    struct PairWindowKey {
-        const void *pair;
-        bool isDecoy;
-        bool operator==(const PairWindowKey &other) const {
-            return pair == other.pair && isDecoy == other.isDecoy;
-        }
-    };
-    struct PairWindowKeyHash {
-        std::size_t operator()(const PairWindowKey &k) const {
-            return std::hash<const void *>{}(k.pair) ^ (k.isDecoy ? 0x9e3779b9u : 0u);
-        }
-    };
-
     std::vector<int> parents(static_cast<std::size_t>(count));
     std::iota(parents.begin(), parents.end(), 0);
-    std::vector<std::unordered_map<PairWindowKey, QString, PairWindowKeyHash>> componentWindows(
-        static_cast<std::size_t>(count));
-    for (int i = 0; i < count; ++i) {
-        const Candidate &cand = observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + i)])]];
-        if (cand.targetDecoyPair != nullptr) {
-            componentWindows[static_cast<std::size_t>(i)].emplace(
-                PairWindowKey{cand.targetDecoyPair, cand.isDecoy},
-                cand.targetKey);
-        }
-    }
 
     const auto isSamePairCrossWindow = [](const Candidate &a, const Candidate &b) {
         return a.targetDecoyPair != nullptr
@@ -216,34 +195,7 @@ void resolveSingleChargeRange(
             if (!shareEnoughFragments(first, second, minimumSharedFragments)) continue;
             const int firstRoot = findRoot(pos, &parents);
             const int secondRoot = findRoot(next, &parents);
-            if (firstRoot == secondRoot) continue;
-            // Prevent transitive self-competition across overlapping windows:
-            // track each component's (targetDecoyPair, isDecoy) -> targetKey and
-            // reject conflicting merges by scanning only the smaller component map.
-            int keepRoot = firstRoot;
-            int mergeRoot = secondRoot;
-            if (componentWindows[static_cast<std::size_t>(keepRoot)].size()
-                < componentWindows[static_cast<std::size_t>(mergeRoot)].size()) {
-                std::swap(keepRoot, mergeRoot);
-            }
-            const auto &larger = componentWindows[static_cast<std::size_t>(keepRoot)];
-            const auto &smaller = componentWindows[static_cast<std::size_t>(mergeRoot)];
-            bool wouldSelfCompete = false;
-            for (const auto &entry : smaller) {
-                const auto it = larger.find(entry.first);
-                if (it != larger.end() && it->second != entry.second) {
-                    wouldSelfCompete = true;
-                    break;
-                }
-            }
-            if (wouldSelfCompete) continue;
-            parents[static_cast<std::size_t>(mergeRoot)] = keepRoot;
-            auto &dst = componentWindows[static_cast<std::size_t>(keepRoot)];
-            auto &src = componentWindows[static_cast<std::size_t>(mergeRoot)];
-            for (auto &entry : src) {
-                dst.emplace(entry.first, std::move(entry.second));
-            }
-            src.clear();
+            if (firstRoot != secondRoot) parents[static_cast<std::size_t>(secondRoot)] = firstRoot;
         }
     }
 
@@ -256,8 +208,10 @@ void resolveSingleChargeRange(
         heads[static_cast<std::size_t>(root)] = idx;
         ++groupSizes[static_cast<std::size_t>(root)];
     }
+    std::vector<std::pair<int, double>> componentEvidence;
     for (int root = 0; root < count; ++root) {
         if (groupSizes[static_cast<std::size_t>(root)] < 2) continue;
+        componentEvidence.clear();
         int winner = -1;
         double bestEvidence = 0.0;
         for (int idx = heads[static_cast<std::size_t>(root)]; idx >= 0; idx = nextMember[static_cast<std::size_t>(idx)]) {
@@ -272,10 +226,7 @@ void resolveSingleChargeRange(
                     if (other == idx) continue;
                     const int otherOrigLocal = ordered[static_cast<std::size_t>(rangeStart + other)];
                     const Candidate &otherCand = observed[bucketIndices[static_cast<std::size_t>(otherOrigLocal)]];
-                    if (candidate.targetDecoyPair != nullptr
-                        && candidate.targetDecoyPair == otherCand.targetDecoyPair
-                        && candidate.isDecoy == otherCand.isDecoy
-                        && candidate.targetKey != otherCand.targetKey) {
+                    if (isSamePairCrossWindow(candidate, otherCand)) {
                         continue;
                     }
                     for (double mz : otherCand.searched) {
@@ -288,6 +239,7 @@ void resolveSingleChargeRange(
                 }
                 if (!shared) evidence += candidate.weighted[ion];
             }
+            componentEvidence.emplace_back(idx, evidence);
             if (winner < 0 || evidence > bestEvidence
                 || (evidence == bestEvidence && winsTie(candidate, observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + winner)])]]))) {
                 winner = idx;
@@ -295,7 +247,17 @@ void resolveSingleChargeRange(
             }
         }
         if (winner >= 0 && bestEvidence > 0.0) {
-            keep[observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + winner)])]].inputIndex] = 1;
+            const Candidate &winCand = observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + winner)])]];
+            keep[winCand.inputIndex] = 1;
+            // Retain all same-pair cross-window copies of the winning precursor that
+            // have positive unshared evidence, without dropping real competition edges.
+            for (const auto &entry : componentEvidence) {
+                if (entry.first == winner || entry.second <= 0.0) continue;
+                const Candidate &cand = observed[bucketIndices[static_cast<std::size_t>(ordered[static_cast<std::size_t>(rangeStart + entry.first)])]];
+                if (isSamePairCrossWindow(cand, winCand)) {
+                    keep[cand.inputIndex] = 1;
+                }
+            }
         }
     }
 }
@@ -422,9 +384,9 @@ bool readCandidate(
         e.intensity[ion] = scores.integrations.at(ion);
         e.cosine[ion] = scores.featuresArray.at(CosineSimToAnchor1 + ion);
     }
+    e.targetDecoyPair = scores.targetDecoyCandidatePair;
+    e.targetKey = scores.targetKey;
     if (!readEvidence(e, inputIndex, candidate)) return false;
-    candidate->targetDecoyPair = scores.targetDecoyCandidatePair;
-    candidate->targetKey = scores.targetKey;
     candidate->targetWindowLocation = scores.featuresArray.at(TargetWindowLocation);
     return true;
 }
