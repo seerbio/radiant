@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <vector>
@@ -123,7 +124,7 @@ namespace {
         bins.reserve(static_cast<std::size_t>(numBins + 2));
 
         std::vector<std::pair<int, int>> binRanges;
-        binRanges.reserve(static_cast<std::size_t>(numBins + 2));
+        binRanges.reserve(static_cast<std::size_t>(numBins + 8));
         for (int b = 0; b < numBins; ++b) {
             const int start = static_cast<int>((static_cast<long long>(b) * dataSize) / numBins);
             const int end = static_cast<int>((static_cast<long long>(b + 1) * dataSize) / numBins);
@@ -141,6 +142,39 @@ namespace {
             } else {
                 binRanges.emplace_back(start, end);
             }
+        }
+
+        // Subdivide x-sparse bins (e.g. high-IM Bruker tail) so spline knots track
+        // curvature across wide x-spans without changing dense interior regions.
+        const double totalXSpan = data.back().first - data.front().first;
+        if (totalXSpan > 0.0 && numBins > 1) {
+            const double avgBinSpan = totalXSpan / static_cast<double>(numBins);
+            constexpr int minSubBinPts = 6;
+            constexpr int maxDepth = 3;
+            std::vector<std::pair<int, int>> refined;
+            refined.reserve(binRanges.size() + 8);
+            std::function<void(int, int, int)> subdivide = [&](int s, int eIdx, int depth) {
+                const int cnt = eIdx - s;
+                const double span = data[eIdx - 1].first - data[s].first;
+                if (depth >= maxDepth || cnt < 2 * minSubBinPts || span <= 2.0 * avgBinSpan) {
+                    refined.emplace_back(s, eIdx);
+                    return;
+                }
+                const double midX = 0.5 * (data[s].first + data[eIdx - 1].first);
+                int split = s + minSubBinPts;
+                while (split < eIdx - minSubBinPts && data[split].first < midX) {
+                    ++split;
+                }
+                if (split <= s + minSubBinPts - 1 || split >= eIdx - minSubBinPts + 1) {
+                    split = s + cnt / 2;
+                }
+                subdivide(s, split, depth + 1);
+                subdivide(split, eIdx, depth + 1);
+            };
+            for (const auto &rg : binRanges) {
+                subdivide(rg.first, rg.second, 0);
+            }
+            binRanges.swap(refined);
         }
 
         std::vector<double> tmpX;
