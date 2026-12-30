@@ -137,9 +137,7 @@ Err PythiaDIAFFWorkflow::init(
     ERR_RETURN
 }
 
-namespace {
-
-    Err filterScoredCandidatesForNeuralNet(
+Err PythiaDIAFFWorkflow::filterScoredCandidatesForNeuralNet(
             int minMs2FragCount,
             int neuralNetCandidateLimit,
             bool stratifyByTargetKey,
@@ -237,6 +235,8 @@ namespace {
 
         ERR_RETURN
     }
+
+namespace {
 
     Err populateAltIdTargetKeysLogic(const QVector<CandidateScores*> &candidateScoreses) {
 
