@@ -25,11 +25,11 @@ public:
         double priority = 0.0;
         bool isDecoy = false;
         QString reportedPeptide;
-        const void *targetDecoyPair = nullptr;
-        QString targetKey;
         std::array<double, 12> searched{};
         std::array<double, 12> intensity{};
         std::array<double, 12> cosine{};
+        const void *targetDecoyPair = nullptr;
+        QString targetKey;
     };
 
     // Returns surviving input indices in input order. Output changes only
