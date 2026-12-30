@@ -490,22 +490,28 @@ namespace {
         if (coeffs.at(1) < 0.0 || coeffs.at((m - 1) * 2 + 1) < 0.0) {
             return false;
         }
-        double prevY = coeffs.at(0);
-        constexpr int samplesPerSegment = 32;
+        // Exact analytic cubic Hermite monotonicity check on every knot interval [x0, x1].
+        // On u in [0, 1], p'(u) = a*u^2 + b*u + c with p'(0) = h*d0 >= 0 and p'(1) = h*d1 >= 0.
         for (int k = 1; k < m; ++k) {
-            const double x0 = points.at(k - 1);
-            const double x1 = points.at(k);
-            for (int s = 1; s <= samplesPerSegment; ++s) {
-                const double frac = static_cast<double>(s) / static_cast<double>(samplesPerSegment);
-                const double x = x0 + frac * (x1 - x0);
-                double y = 0.0;
-                if (calcSpline(coeffs, points, x, &y) != eNoError || !std::isfinite(y)) {
-                    return false;
+            const double h = points.at(k) - points.at(k - 1);
+            const double y0 = coeffs.at((k - 1) * 2);
+            const double d0 = coeffs.at((k - 1) * 2 + 1);
+            const double y1 = coeffs.at(k * 2);
+            const double d1 = coeffs.at(k * 2 + 1);
+            if (d0 < 0.0 || d1 < 0.0 || y1 < y0 - 1e-6) {
+                return false;
+            }
+            const double a = 6.0 * (y0 - y1) + 3.0 * h * (d0 + d1);
+            const double b = 6.0 * (y1 - y0) - 2.0 * h * (2.0 * d0 + d1);
+            const double c = h * d0;
+            if (a > 1e-12) {
+                const double uMin = -b / (2.0 * a);
+                if (uMin > 0.0 && uMin < 1.0) {
+                    const double pPrimeMin = c - (b * b) / (4.0 * a);
+                    if (pPrimeMin < -1e-6 * h) {
+                        return false;
+                    }
                 }
-                if (y < prevY - 1e-6) {
-                    return false;
-                }
-                prevY = y;
             }
         }
         return true;
