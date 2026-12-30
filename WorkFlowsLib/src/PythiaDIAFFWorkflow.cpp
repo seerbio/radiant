@@ -1222,7 +1222,8 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
         const int before = candidateScoreClassifierPntrs.size();
         e = PostNeuralNetCompetition::apply(
             m_pythiaParameters.postNeuralNetSharedFragments,
-            &candidateScoreClassifierPntrs); ree;
+            &candidateScoreClassifierPntrs,
+            /*retainZeroEvidenceWinner=*/true); ree;
         qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed())
                  << "Fragment competition after neural net"
                  << "minimum_shared_fragments"
