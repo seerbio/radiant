@@ -2093,7 +2093,7 @@ namespace {
             segPtr,
             segPtr + integrationVecSeg.size(),
             [segMax](float a, float b) {
-                return std::abs(a - segMax) <= std::abs(b - segMax);
+                return std::abs(a - segMax) < std::abs(b - segMax);
             });
         *bestAnchorRowIndex = static_cast<int>(segBest - segPtr);
 

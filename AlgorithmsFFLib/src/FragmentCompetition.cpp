@@ -26,6 +26,9 @@ struct Candidate {
     double priority;
     QString peptide;
     int inputIndex;
+    const TargetDecoyCandidatePair *targetDecoyPair = nullptr;
+    QString targetKey;
+    double targetWindowLocation = 0.0;
     double mass;
     double charge;
     double apex;
@@ -380,7 +383,11 @@ bool readCandidate(
         e.intensity[ion] = scores.integrations.at(ion);
         e.cosine[ion] = scores.featuresArray.at(CosineSimToAnchor1 + ion);
     }
-    return readEvidence(e, inputIndex, candidate);
+    if (!readEvidence(e, inputIndex, candidate)) return false;
+    candidate->targetDecoyPair = scores.targetDecoyCandidatePair;
+    candidate->targetKey = scores.targetKey;
+    candidate->targetWindowLocation = scores.featuresArray.at(TargetWindowLocation);
+    return true;
 }
 
 } // namespace
