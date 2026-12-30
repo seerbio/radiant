@@ -10,6 +10,10 @@
 #include "SqlUtils.h"
 #include "XYMappermatic.h"
 
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
 //#define USE_SPLINES
 
 MsCalibratomatic::MsCalibratomatic()
@@ -83,7 +87,25 @@ namespace {
 
         const double rmse = MathUtils::rmse(actualVsPredicted);
         const double mean = MathUtils::mean(diffs);
-        const double stDev = MathUtils::stDev(diffs);
+        const double rawStDev = MathUtils::stDev(diffs);
+        double stDev = rawStDev;
+        if (metricType == MetricType::IRT && diffs.size() >= 20) {
+            std::vector<double> sortedDiffs(diffs.begin(), diffs.end());
+            const std::size_t mid = sortedDiffs.size() / 2;
+            std::nth_element(sortedDiffs.begin(), sortedDiffs.begin() + static_cast<std::ptrdiff_t>(mid), sortedDiffs.end());
+            const double med = sortedDiffs[mid];
+            std::vector<double> absDevs;
+            absDevs.reserve(sortedDiffs.size());
+            for (double d : diffs) {
+                absDevs.push_back(std::abs(d - med));
+            }
+            const std::size_t p99Idx = std::min(absDevs.size() - 1, static_cast<std::size_t>(std::floor(0.99 * static_cast<double>(absDevs.size() - 1))));
+            std::nth_element(absDevs.begin(), absDevs.begin() + static_cast<std::ptrdiff_t>(p99Idx), absDevs.end());
+            const double cappedStDev = absDevs[p99Idx] / 2.0;
+            if (cappedStDev > 0.0 && cappedStDev < stDev) {
+                stDev = cappedStDev;
+            }
+        }
 
         if (verbosity > 0) {
             if (metricType == MetricType::IRT) {
