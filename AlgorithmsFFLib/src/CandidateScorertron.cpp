@@ -3892,13 +3892,8 @@ Err CandidateScorertron::setFullTheoMs2IonsScores(
 
     const QVector<MS2Ion> &ms2IonsTheoritical = ms2Ions;
 
-    constexpr int ionLabelsSize = 12;
-    candidateScores->ionLabels.resize(ionLabelsSize);
-    for (const MS2Ion &msi : ms2IonsTheoritical) {
-        if (msi.rank >= ionLabelsSize) continue;
-        e = ErrorUtils::isIndexInRange(candidateScores->ionLabels, msi.rank); ree;
-        candidateScores->ionLabels[msi.rank] = msi.ionLabel;
-    }
+    // Defer ionLabels materialization to output time (resolved from targetDecoyCandidatePair)
+    // to avoid allocating ~12 QStrings per scored candidate across millions of candidates.
 
     QVector<QPair<QPointF, MS2Ion>> foundPointVsMS2Ions;
     e = extractFullTheoreticalPointsFromScan(
