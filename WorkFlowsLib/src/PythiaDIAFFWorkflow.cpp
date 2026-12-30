@@ -2095,8 +2095,10 @@ namespace {
 
         // Guard against score inversion or exp() overflow when high-purity MBR
         // libraries have fdrCutoff >= decoyMedian (denominator <= 0).
-        const double m = (denominator > 1e-4) ? (1.0 / denominator) : 1.0;
-        const double b = (denominator > 1e-4) ? (-logCutoff / denominator) : (-logCutoff);
+        // Continuous floor preserves monotonicity and avoids a jump near 0.
+        const double safeDenominator = std::max(denominator, 0.1);
+        const double m = 1.0 / safeDenominator;
+        const double b = -logCutoff / safeDenominator;
 
         // 4. Apply linear transformation to predictions:
         //
