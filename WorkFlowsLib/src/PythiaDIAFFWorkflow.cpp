@@ -2120,7 +2120,7 @@ namespace {
             }
 
             double logScore = std::log(prediction);
-            double transformedLogScore = std::min(m * logScore + b, 80.0);
+            double transformedLogScore = std::clamp(m * logScore + b, -80.0, 80.0);
             normPredictions[i] = static_cast<float>(std::exp(transformedLogScore));
         }
 
