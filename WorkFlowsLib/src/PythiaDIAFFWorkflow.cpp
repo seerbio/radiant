@@ -137,9 +137,7 @@ Err PythiaDIAFFWorkflow::init(
     ERR_RETURN
 }
 
-namespace {
-
-    Err filterScoredCandidatesForNeuralNet(
+Err PythiaDIAFFWorkflow::filterScoredCandidatesForNeuralNet(
             int minMs2FragCount,
             int neuralNetCandidateLimit,
             bool stratifyByTargetKey,
@@ -177,8 +175,32 @@ namespace {
     		); ree;
 
     	constexpr int fdrTrainingThresholdInt = 50;
+        constexpr double fdrTrainingThreshold = static_cast<double>(fdrTrainingThresholdInt) / 100.0;
+        // fdrVsCount counts targets only (decoys keep qValue = 1.0), whereas
+        // candidateScoresTargetsAndDecoys holds sorted targets and decoys together.
+        // Scan to the last target below the 50% FDR threshold (and include any tied
+        // scores) so the cut is a strictly symmetric discriminant-score threshold.
+        int fdrPoolSize = 0;
+        for (int i = candidateScoresTargetsAndDecoys->size() - 1; i >= 0; --i) {
+            const CandidateScores *cs = candidateScoresTargetsAndDecoys->at(i);
+            if (cs != nullptr && cs->qValue < fdrTrainingThreshold) {
+                const double cutoffScore = cs->discriminantScore;
+                fdrPoolSize = i + 1;
+                while (fdrPoolSize < candidateScoresTargetsAndDecoys->size()
+                       && candidateScoresTargetsAndDecoys->at(fdrPoolSize) != nullptr) {
+                    const double nextScore = candidateScoresTargetsAndDecoys->at(fdrPoolSize)->discriminantScore;
+                    if (nextScore >= cutoffScore
+                        || MathUtils::tSame(nextScore, cutoffScore, S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
+                        ++fdrPoolSize;
+                    } else {
+                        break;
+                    }
+                }
+                break;
+            }
+        }
     	const int minTrainingVol = std::min(neuralNetCandidateLimit, candidateScoresTargetsAndDecoys->size());
-        const int targetTrainingVol = std::max(fdrVsCount.value(fdrTrainingThresholdInt), minTrainingVol);
+        const int targetTrainingVol = std::max(fdrPoolSize, minTrainingVol);
 
         if (stratifyByTargetKey && targetTrainingVol < candidateScoresTargetsAndDecoys->size()) {
             QMap<MzTargetKey, QVector<CandidateScores*>> targetKeyVsCandidateScores;
@@ -233,6 +255,8 @@ namespace {
 
         ERR_RETURN
     }
+
+namespace {
 
     Err populateAltIdTargetKeysLogic(const QVector<CandidateScores*> &candidateScoreses) {
 
