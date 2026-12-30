@@ -480,7 +480,7 @@ Err OptimizeMassAccuracyPPMSettertron::optimizePPM() {
                 continue;
             }
 
-            constexpr int maxCountsSinceLastHigh = 3;
+            constexpr int maxCountsSinceLastHigh = 5;
             if (++countSinceLastHigh >= maxCountsSinceLastHigh) {
                 break;
             }
