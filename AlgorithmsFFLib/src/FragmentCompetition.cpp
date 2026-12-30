@@ -180,6 +180,10 @@ void resolveSingleChargeRange(
             const int secondLocal = ordered[static_cast<std::size_t>(rangeStart + next)];
             const Candidate &second = observed[bucketIndices[static_cast<std::size_t>(secondLocal)]];
             if (second.mass > maximumMass) break;
+            if (first.targetDecoyPair != nullptr
+                && first.targetDecoyPair == second.targetDecoyPair
+                && first.isDecoy == second.isDecoy
+                && first.targetKey != second.targetKey) continue;
             if (std::abs(first.apex - second.apex)
                 > maximumApexWidthFraction * std::min(first.width, second.width)) continue;
             if (!shareEnoughFragments(first, second, minimumSharedFragments)) continue;
