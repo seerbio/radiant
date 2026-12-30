@@ -104,6 +104,7 @@ private slots:
     static void setQValueForCandidatePairsCanStratifyMonotoneQValuesByTargetKeyTest();
     static void setQValueForCandidatePairsStratifiesMonotoneQValuesByChargeWithinTargetKeyTest();
     static void setQValueForCandidatePairsTreatsOriginalLibraryDecoysAsDecoysTest();
+    static void setQValueForCandidatePairsCompactedUnscoredParityTest();
 
 };
 
@@ -258,6 +259,82 @@ void QValueSettertronTests::setQValueForCandidatePairsTreatsOriginalLibraryDecoy
     compareDouble(fixtures.at(3)->targetScores.qValue, 1.0);
     compareDouble(fixtures.at(2)->targetScores.decoyRatio, 1.0 / 3.0);
 
+}
+
+void QValueSettertronTests::setQValueForCandidatePairsCompactedUnscoredParityTest() {
+
+    ERR_INIT
+
+    // 6000 total / 4500 compacted pairs exercises both the >= 4096 parallel offset branch
+    // and extraUnscored* accounting for normal targets and original library decoys.
+    constexpr int totalPairs = 6000;
+    std::vector<std::unique_ptr<CandidateScorePairFixture>> fullFixtures;
+    std::vector<std::unique_ptr<CandidateScorePairFixture>> compactFixtures;
+    fullFixtures.reserve(totalPairs);
+    compactFixtures.reserve(totalPairs);
+
+    int extraUnscoredTargets = 0;
+    int extraUnscoredDecoys = 0;
+
+    for (int i = 0; i < totalPairs; ++i) {
+        const QString pep = QStringLiteral("PEPTIDE") + QString::number(i);
+        const bool isUnscored = (i % 4 == 0);
+        const bool isOrigDecoy = (i % 10 == 0);
+        const double targetScore = isUnscored ? -1.0 : (500.0 - static_cast<double>(i % 300));
+        const double decoyScore = isUnscored ? -1.0 : (250.0 - static_cast<double>(i % 200));
+
+        auto fullFix = makeFixture(pep, isUnscored ? 1.0 : targetScore, isUnscored ? 1.0 : decoyScore, isOrigDecoy);
+        if (isUnscored) {
+            fullFix->targetScores.discriminantScore = -1.0;
+            fullFix->targetScores.classifierScore = -1.0;
+            fullFix->decoyScores.discriminantScore = -1.0;
+            fullFix->decoyScores.classifierScore = -1.0;
+            if (isOrigDecoy) {
+                extraUnscoredDecoys += 2;
+            } else {
+                ++extraUnscoredTargets;
+                ++extraUnscoredDecoys;
+            }
+        } else {
+            auto compFix = makeFixture(pep, targetScore, decoyScore, isOrigDecoy);
+            compactFixtures.push_back(std::move(compFix));
+        }
+        fullFixtures.push_back(std::move(fullFix));
+    }
+
+    QVector<QPair<CandidateScoresTarget*, CandidateScoresDecoy*>> fullPairs = buildPairPointers(fullFixtures);
+    QVector<QPair<CandidateScoresTarget*, CandidateScoresDecoy*>> compactPairs = buildPairPointers(compactFixtures);
+
+    e = QValueSettertron::setQValueForCandidates(
+        QValueSettertron::QValueScoreType::NNClassifierScore,
+        &fullPairs,
+        false,
+        false
+        );
+    QCOMPARE(e, eNoError);
+
+    e = QValueSettertron::setQValueForCandidates(
+        QValueSettertron::QValueScoreType::NNClassifierScore,
+        &compactPairs,
+        false,
+        false,
+        0.0,
+        extraUnscoredTargets,
+        extraUnscoredDecoys
+        );
+    QCOMPARE(e, eNoError);
+
+    int compactIdx = 0;
+    for (int i = 0; i < totalPairs; ++i) {
+        if (i % 4 == 0) continue;
+        const auto &fullFix = fullFixtures.at(static_cast<std::size_t>(i));
+        const auto &compFix = compactFixtures.at(static_cast<std::size_t>(compactIdx++));
+        compareDouble(compFix->targetScores.qValue, fullFix->targetScores.qValue);
+        compareDouble(compFix->targetScores.decoyRatio, fullFix->targetScores.decoyRatio);
+        compareDouble(compFix->decoyScores.qValue, fullFix->decoyScores.qValue);
+        compareDouble(compFix->decoyScores.decoyRatio, fullFix->decoyScores.decoyRatio);
+    }
+    QCOMPARE(compactIdx, static_cast<int>(compactFixtures.size()));
 }
 
 QTEST_MAIN(QValueSettertronTests)
