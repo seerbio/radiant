@@ -216,7 +216,14 @@ void resolveSingleChargeRange(
                 for (int other = heads[static_cast<std::size_t>(root)]; other >= 0 && !shared; other = nextMember[static_cast<std::size_t>(other)]) {
                     if (other == idx) continue;
                     const int otherOrigLocal = ordered[static_cast<std::size_t>(rangeStart + other)];
-                    for (double mz : observed[bucketIndices[static_cast<std::size_t>(otherOrigLocal)]].searched) {
+                    const Candidate &otherCand = observed[bucketIndices[static_cast<std::size_t>(otherOrigLocal)]];
+                    if (candidate.targetDecoyPair != nullptr
+                        && candidate.targetDecoyPair == otherCand.targetDecoyPair
+                        && candidate.isDecoy == otherCand.isDecoy
+                        && candidate.targetKey != otherCand.targetKey) {
+                        continue;
+                    }
+                    for (double mz : otherCand.searched) {
                         if (std::isfinite(mz) && mz > 0.0
                             && fragmentsMatch(candidate.searched[ion], mz)) {
                             shared = true;

@@ -24,6 +24,7 @@ private Q_SLOTS:
     void distinctDecoyOriginsWithIdenticalDisplaySequences();
     void distinctChargesAndModificationsRemainDistinct();
     void emptyOrUnresolvedInput();
+    void prefersCloserWindowAcrossOverlappingTargetKeys();
 };
 
 void PostNeuralNetCompetitionTests::disabledIsExactNoOp() {
@@ -261,6 +262,37 @@ void PostNeuralNetCompetitionTests::emptyOrUnresolvedInput() {
     QVector<CandidateScores*> rows{&first.scores, &second.scores};
     QCOMPARE(PostNeuralNetCompetition::apply(2, &rows), eNoError);
     QVERIFY(rows.isEmpty());
+}
+
+void PostNeuralNetCompetitionTests::prefersCloserWindowAcrossOverlappingTargetKeys() {
+    CompetitionCandidateFixture farWin("PEPTIDEK", {300, 400, 500, 600, 700});
+    farWin.scores.targetKey = "win_500_510";
+    farWin.scores.classifierScore = 0.002;
+    farWin.scores.featuresArray[TargetWindowLocation] = 0.40f;
+
+    CandidateScores nearWin = farWin.scores;
+    nearWin.targetKey = "win_505_515";
+    nearWin.scanTime = 260.0f; // separate RT so physical stage keeps both
+    nearWin.classifierScore = 0.005; // slightly worse score, still <= 0.01, but much closer window
+    nearWin.featuresArray[TargetWindowLocation] = 0.05f;
+
+    {
+        QVector<CandidateScores*> rows{&farWin.scores, &nearWin};
+        QCOMPARE(PostNeuralNetCompetition::apply(2, &rows), eNoError);
+        QCOMPARE(rows, QVector<CandidateScores*>({&nearWin}));
+    }
+
+    // Score tie at equal distance breaks by better classifierScore.
+    CandidateScores tiedNearWin = nearWin;
+    tiedNearWin.targetKey = "win_502_512";
+    tiedNearWin.scanTime = 360.0f;
+    tiedNearWin.featuresArray[TargetWindowLocation] = 0.05f;
+    tiedNearWin.classifierScore = 0.001;
+    {
+        QVector<CandidateScores*> rows{&nearWin, &tiedNearWin};
+        QCOMPARE(PostNeuralNetCompetition::apply(2, &rows), eNoError);
+        QCOMPARE(rows, QVector<CandidateScores*>({&tiedNearWin}));
+    }
 }
 
 QTEST_MAIN(PostNeuralNetCompetitionTests)

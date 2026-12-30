@@ -111,6 +111,8 @@ private:
 
     Err applyFragmentCompetition(QVector<CandidateScores*> *candidates) const;
 
+    static void deduplicateOverlappingWindowCandidates(QVector<CandidateScores*> *candidates);
+
     Err applyNeuralNetClassifier(
         const QVector<CandidateScores*> &candidateScoresTargetsAndDecoys,
         const QString &msDataFilePath,

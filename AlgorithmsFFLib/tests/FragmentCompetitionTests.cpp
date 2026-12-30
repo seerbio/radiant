@@ -43,6 +43,7 @@ private Q_SLOTS:
     void usesLdaThenDecoyForTies_data();
     void usesLdaThenDecoyForTies();
     void disabledIsExactNoOp();
+    void prefersCloserWindowWhenOverlappingCopiesMeetEvidenceGuard();
     void skipsNoPeakPlaceholders();
     void rejectsMalformedObservedRowsWithoutMutation();
     void retainsPrecomputedEvidence();
@@ -262,6 +263,35 @@ void FragmentCompetitionTests::retainsPrecomputedEvidence() {
     QVector<int> retained = {-1};
     QCOMPARE(FragmentCompetition::retainEvidence(evidence, 4, &retained), eNoError);
     QCOMPARE(retained, QVector<int>({1}));
+}
+
+void FragmentCompetitionTests::prefersCloserWindowWhenOverlappingCopiesMeetEvidenceGuard() {
+    // Closer window wins when its evidence is >= 50% of bestEvidence.
+    CompetitionCandidateFixture farWin("PEPTIDEK", {300, 400, 500, 600, 700});
+    farWin.scores.targetKey = "win_500_510";
+    farWin.scores.featuresArray[TargetWindowLocation] = 0.45f;
+    farWin.scores.integrations[4] = 100.0f;
+
+    CandidateScores nearWin = farWin.scores;
+    nearWin.targetKey = "win_505_515";
+    nearWin.featuresArray[TargetWindowLocation] = 0.05f;
+    nearWin.integrations[4] = 60.0f; // >= 50% of farWin evidence
+    {
+        QVector<CandidateScores*> rows = {&farWin.scores, &nearWin};
+        QCOMPARE(FragmentCompetition::removeCompetingCandidates(true, &rows), eNoError);
+        QCOMPARE(rows, QVector<CandidateScores*>({&nearWin}));
+    }
+
+    // 50%-evidence guard: if closer window has < 50% evidence, stronger window still wins.
+    CandidateScores weakNearWin = farWin.scores;
+    weakNearWin.targetKey = "win_505_515";
+    weakNearWin.featuresArray[TargetWindowLocation] = 0.05f;
+    for (int i = 0; i < 5; ++i) weakNearWin.integrations[i] = 10.0f; // << 50% of farWin
+    {
+        QVector<CandidateScores*> rows = {&farWin.scores, &weakNearWin};
+        QCOMPARE(FragmentCompetition::removeCompetingCandidates(true, &rows), eNoError);
+        QCOMPARE(rows, QVector<CandidateScores*>({&farWin.scores}));
+    }
 }
 
 QTEST_MAIN(FragmentCompetitionTests)
