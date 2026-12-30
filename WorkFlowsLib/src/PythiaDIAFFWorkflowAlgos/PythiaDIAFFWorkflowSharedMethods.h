@@ -7,6 +7,8 @@
 
 #include "WorkFlowsLib_Exports.h"
 
+#include <vector>
+
 #include "CandidateScores.h"
 #include "Error.h"
 #include "GlobalSettings.h"

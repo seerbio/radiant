@@ -2424,6 +2424,8 @@ Err PythiaDIAFFWorkflow::applyNeuralNetClassifier(
         &candidateScoresTargetsAndDecoysNeuralNet
         ); ree;
 
+    int extraUnscoredTargets = 0;
+    int extraUnscoredDecoys = 0;
     {
         QSet<const CandidateScores*> keepSet;
         keepSet.reserve(candidateScoresTargetsAndDecoysNeuralNet.size());
@@ -2440,6 +2442,12 @@ Err PythiaDIAFFWorkflow::applyNeuralNetClassifier(
             const bool keepTarget = keepSet.contains(&pair.first);
             const bool keepDecoy = keepSet.contains(&pair.second);
             if (!keepTarget && !keepDecoy) {
+                if (pair.first.targetDecoyCandidatePair->isDecoy()) {
+                    extraUnscoredDecoys += 2;
+                } else {
+                    ++extraUnscoredTargets;
+                    ++extraUnscoredDecoys;
+                }
                 continue;
             }
             const CandidateScores *oldFirst = &pair.first;
@@ -2565,7 +2573,9 @@ Err PythiaDIAFFWorkflow::applyNeuralNetClassifier(
         &targetDecoyCandidateScorePairsPntrs,
         false,
         false,
-        0.0
+        0.0,
+        extraUnscoredTargets,
+        extraUnscoredDecoys
         ); ree
 
     *candidateScoreClassifier = candidateScoresTargetsAndDecoysNeuralNet;

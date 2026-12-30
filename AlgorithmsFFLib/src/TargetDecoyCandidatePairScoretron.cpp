@@ -1247,11 +1247,19 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
             );
     futures.waitForFinished();
 
+    size_t totalPairs = 0;
+    for (const QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> &results : futures) {
+        for (const QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> &r : results) {
+            e = r.first; ree;
+            totalPairs += static_cast<size_t>(r.second.size());
+        }
+    }
+    candidateScoresPairsVec->reserve(candidateScoresPairsVec->size() + totalPairs);
+
     for (const QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> &results : futures) {
 
         const QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> &result = results;
         for (const QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> &r : result) {
-            e = r.first; ree;
             const QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> &candidateScoresTargetMz = r.second;
             candidateScoresPairsVec->insert(
                 candidateScoresPairsVec->end(),

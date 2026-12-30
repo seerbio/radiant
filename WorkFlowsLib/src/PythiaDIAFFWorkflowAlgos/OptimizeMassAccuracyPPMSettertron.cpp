@@ -374,8 +374,10 @@ Err OptimizeMassAccuracyPPMSettertron::optimizePPM() {
         const QString cacheKey = ppmCacheKey(pythiaParams.ms2ExtractionWidthPPM);
 
         candidateScorePairsForBatch->clear();
-        if (firstTrancheScorePairsByPpm->contains(cacheKey)) {
-            const auto &cached = firstTrancheScorePairsByPpm->value(cacheKey);
+        const auto cachedIt = firstTrancheScorePairsByPpm->constFind(cacheKey);
+        if (cachedIt != firstTrancheScorePairsByPpm->constEnd()) {
+            const auto &cached = cachedIt.value();
+            candidateScorePairsForBatch->reserve(candidateScorePairsForBatch->size() + cached.size());
             candidateScorePairsForBatch->insert(candidateScorePairsForBatch->end(), cached.begin(), cached.end());
         }
         else {

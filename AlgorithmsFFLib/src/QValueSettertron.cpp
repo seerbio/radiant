@@ -239,7 +239,9 @@ namespace {
 
     Err setLegacyQValuesForCandidatePairs(
         const QValueSettertron::QValueScoreType &qValueScoreType,
-        QVector<QPair<CandidateScoresTarget*, CandidateScoresDecoy*>> *targetDecoyCandidateScorePairsPntrs
+        QVector<QPair<CandidateScoresTarget*, CandidateScoresDecoy*>> *targetDecoyCandidateScorePairsPntrs,
+        int extraUnscoredTargetCount = 0,
+        int extraUnscoredDecoyCount = 0
         ) {
 
         ERR_INIT
@@ -273,6 +275,17 @@ namespace {
                 const bool isOriginalDecoy = pr.first->targetDecoyCandidatePair->isDecoy();
                 (isOriginalDecoy ? decoyScores : targetScores).push_back(static_cast<double>(scoreTarget));
                 decoyScores.push_back(static_cast<double>(scoreDecoy));
+            }
+
+            if (!useDisc && extraUnscoredTargetCount > 0) {
+                const int oldSize = targetScores.size();
+                targetScores.resize(oldSize + extraUnscoredTargetCount);
+                std::fill(targetScores.begin() + oldSize, targetScores.end(), -1.0);
+            }
+            if (!useDisc && extraUnscoredDecoyCount > 0) {
+                const int oldSize = decoyScores.size();
+                decoyScores.resize(oldSize + extraUnscoredDecoyCount);
+                std::fill(decoyScores.begin() + oldSize, decoyScores.end(), -1.0);
             }
 
             if (targetScores.isEmpty()) {
@@ -327,16 +340,18 @@ namespace {
             decoyOffsets[static_cast<size_t>(c + 1)] = decoyOffsets[static_cast<size_t>(c)] + (len + origDec);
         }
 
-        const int totalTargets = targetOffsets[static_cast<size_t>(chunks)];
-        const int totalDecoys = decoyOffsets[static_cast<size_t>(chunks)];
+        const int extraTargets = (!useDisc && extraUnscoredTargetCount > 0) ? extraUnscoredTargetCount : 0;
+        const int extraDecoys = (!useDisc && extraUnscoredDecoyCount > 0) ? extraUnscoredDecoyCount : 0;
+        const int totalTargets = targetOffsets[static_cast<size_t>(chunks)] + extraTargets;
+        const int totalDecoys = decoyOffsets[static_cast<size_t>(chunks)] + extraDecoys;
 
         if (totalTargets == 0) {
             ERR_RETURN
         }
         e = ErrorUtils::isTrue(totalDecoys > 0, eEmptyContainerError); ree;
 
-        std::vector<double> targetScores(static_cast<size_t>(totalTargets));
-        std::vector<double> decoyScores(static_cast<size_t>(totalDecoys));
+        std::vector<double> targetScores(static_cast<size_t>(totalTargets), -1.0);
+        std::vector<double> decoyScores(static_cast<size_t>(totalDecoys), -1.0);
 
         {
             QVector<QFuture<void>> futs;
@@ -558,7 +573,9 @@ Err QValueSettertron::setQValueForCandidates(
     QVector<QPair<CandidateScoresTarget*, CandidateScoresDecoy*>> *targetDecoyCandidateScorePairsPntrs,
     bool useMonotoneQValues,
     bool stratifyByTargetKey,
-    double localRtBinSeconds
+    double localRtBinSeconds,
+    int extraUnscoredTargetCount,
+    int extraUnscoredDecoyCount
     ) {
 
     ERR_INIT
@@ -576,7 +593,7 @@ Err QValueSettertron::setQValueForCandidates(
         e = setMonotoneQValuesForCandidatePairs(qValueScoreType, targetDecoyCandidateScorePairsPntrs); ree;
     }
     else {
-        e = setLegacyQValuesForCandidatePairs(qValueScoreType, targetDecoyCandidateScorePairsPntrs); ree;
+        e = setLegacyQValuesForCandidatePairs(qValueScoreType, targetDecoyCandidateScorePairsPntrs, extraUnscoredTargetCount, extraUnscoredDecoyCount); ree;
     }
 
     ERR_RETURN
