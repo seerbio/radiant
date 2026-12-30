@@ -1275,6 +1275,44 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
         }
         candidateScoreClassifierPntrs = std::move(deduped);
         if (beforeDedup != candidateScoreClassifierPntrs.size()) {
+            // Recompute precursor q-values on the deduplicated candidate list so
+            // removed overlapping-window copies do not distort reported FDR.
+            const auto isDedupDecoy = [](const CandidateScores *cs) {
+                return cs->isDecoy || cs->targetDecoyCandidatePair->isDecoy();
+            };
+            std::stable_sort(
+                candidateScoreClassifierPntrs.begin(),
+                candidateScoreClassifierPntrs.end(),
+                [&isDedupDecoy](const CandidateScores *left, const CandidateScores *right) {
+                    if (left->classifierScore != right->classifierScore) {
+                        return left->classifierScore < right->classifierScore;
+                    }
+                    return isDedupDecoy(left) > isDedupDecoy(right);
+                });
+            struct DedupBlock { int begin, end; double q; };
+            std::vector<DedupBlock> blocks;
+            int targets = 0;
+            int decoys = 0;
+            const int nDedup = candidateScoreClassifierPntrs.size();
+            for (int begin = 0; begin < nDedup;) {
+                int end = begin;
+                while (end < nDedup
+                       && candidateScoreClassifierPntrs[end]->classifierScore
+                          == candidateScoreClassifierPntrs[begin]->classifierScore) {
+                    isDedupDecoy(candidateScoreClassifierPntrs[end]) ? ++decoys : ++targets;
+                    ++end;
+                }
+                blocks.push_back({begin, end,
+                    std::min(1.0, (decoys + 1.0) / std::max(targets, 1))});
+                begin = end;
+            }
+            double q = 1.0;
+            for (auto block = blocks.rbegin(); block != blocks.rend(); ++block) {
+                q = std::min(q, block->q);
+                for (int idx = block->begin; idx < block->end; ++idx) {
+                    candidateScoreClassifierPntrs[idx]->qValue = q;
+                }
+            }
             qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed())
                      << "Precursor deduplication (postNN=0) candidate_rows"
                      << beforeDedup << "->" << candidateScoreClassifierPntrs.size();
