@@ -1805,13 +1805,12 @@ Err TargetDecoyCandidatePairScoretron2::buildParallelInput(
     e = ErrorUtils::isTrue(m_msReaderPointerAcc->ptr->isInit()); ree;
     if (!m_msReaderPointerAcc->useLazyLoading()) {
         e = ErrorUtils::isNotEmpty(m_diaTargetFrames); ree;
+        e = ErrorUtils::isNotEmpty(m_mzTargetKeyVsMsFramePntr); ree;
     }
 
 	if (m_msFrameMS1) {
 		e = ErrorUtils::isTrue(m_msFrameMS1->isValid()); ree;
 	}
-
-    e = ErrorUtils::isNotEmpty(m_mzTargetKeyVsMsFramePntr); ree;
     e = ErrorUtils::isNotEmpty(features); ree;
     e = ErrorUtils::isAboveThreshold(minPeakCount, 1.0f, ErrorUtilsParam::ExcludeThreshold); ree;
 
