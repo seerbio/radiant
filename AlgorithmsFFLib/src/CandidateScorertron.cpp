@@ -829,6 +829,13 @@ Err CandidateScorertron::calculateScores(
         candidateScoresFeatureArrays.push_back(fa);
     }
 
+    if (candidateScoresFeatureArrays.isEmpty()) {
+        if (collectScoringDiagnostics) {
+            d_ptr->m_scoringDiagnostics.noDiscriminantCandidate++;
+        }
+        ERR_RETURN
+    }
+
     QVector<FeaturesArray*> featuresArraysPntrs;
     std::transform(
         candidateScoresFeatureArrays.begin(),
@@ -1824,6 +1831,48 @@ Err CandidateScorertron::initMatricesdAndVecs(
             m_minPeakCount,
             &matriciesAndVecs->ionCountVec
             ); ree;
+
+        // When no scan in the window meets the primary simultaneous-fragment gate,
+        // retry with one fewer fragment (floored at 3) so low-abundance targets and
+        // replicate drop-outs still produce a candidate for neural-net scoring.
+        constexpr float kMinFallbackPeakCount = 2.9f;
+        if (m_minPeakCount > kMinFallbackPeakCount
+            && matriciesAndVecs->ionCountVec.size() > 0
+            && matriciesAndVecs->ionCountVec.maxCoeff() <= 0.0f) {
+            const float fallbackMinPeakCount = std::max(kMinFallbackPeakCount, m_minPeakCount - 1.0f);
+            e = buildIntegrationVector(
+                matriciesAndVecs->integrationCounts,
+                d_ptr->m_kernelMs2,
+                fallbackMinPeakCount,
+                &matriciesAndVecs->ionCountVec
+                ); ree;
+        }
+
+        // Post-calibration in tight RT windows only (leaving 1st-pass calibration LDA
+        // and wide >45s windows untouched): if top-N anchors still have no >= 3-fragment
+        // scan, retry >= 3 across all extracted library fragments to rescue precursors
+        // with weak/interfered top-6 fragments.
+        constexpr float kMaxAllFragmentFallbackWindowSec = 45.0f;
+        if (m_msCalibratomatic.isInitRT()
+            && m_msCalibratomatic.scanTimeStDev(
+                   static_cast<float>(m_pythiaParameters.scanTimeWindowStDevs)
+               ) <= kMaxAllFragmentFallbackWindowSec
+            && matriciesAndVecs->ionCountVec.size() > 0
+            && matriciesAndVecs->ionCountVec.maxCoeff() <= 0.0f
+            && matriciesAndVecs->intensityMatrix100.cols() > m_pythiaParameters.maxAnchorColumnIndex) {
+            Eigen::VectorX<float> allFragmentCounts;
+            e = buildIntegrationCounts(
+                *matriciesAndVecs,
+                static_cast<int>(matriciesAndVecs->intensityMatrix100.cols()),
+                &allFragmentCounts
+                ); ree;
+            e = buildIntegrationVector(
+                allFragmentCounts,
+                d_ptr->m_kernelMs2,
+                kMinFallbackPeakCount,
+                &matriciesAndVecs->ionCountVec
+                ); ree;
+        }
 
         matriciesAndVecs->productVec = matriciesAndVecs->ionCountVec.array()
                                      * matriciesAndVecs->intensityVec.array();
