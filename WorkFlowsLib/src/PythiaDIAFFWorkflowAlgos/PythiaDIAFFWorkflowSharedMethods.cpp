@@ -292,7 +292,7 @@ Err PythiaDIAFFWorkflowSharedMethods::buildMzTargetKeyVsTurboXicPntrs(
 }
 
 Err PythiaDIAFFWorkflowSharedMethods::buildCandidateScoresPtrs(
-        QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> &candidateScoresPairsVecBatch,
+        std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> &candidateScoresPairsVecBatch,
         QVector<CandidateScores*> *candidateScoresPntrs
         ) {
 
@@ -300,7 +300,7 @@ Err PythiaDIAFFWorkflowSharedMethods::buildCandidateScoresPtrs(
 
     e = ErrorUtils::isNotEmpty(candidateScoresPairsVecBatch); ree;
 
-    const int n = candidateScoresPairsVecBatch.size();
+    const int n = static_cast<int>(candidateScoresPairsVecBatch.size());
     const int base = candidateScoresPntrs->size();
     candidateScoresPntrs->resize(base + 2 * n);
     CandidateScores **dst = candidateScoresPntrs->data() + base;
@@ -446,7 +446,7 @@ namespace {
 }//namespace
 Err PythiaDIAFFWorkflowSharedMethods::processBatch(
     const QVector<Features> &features,
-    QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> &candidateScoresPairsVecBatch,
+    std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> &candidateScoresPairsVecBatch,
     const PythiaParameters &pythiaParameters,
     QVector<CandidateScores*> *candidateScoresVecBatchPntrs,
     QMap<int, int> *fdrVsCounts,
@@ -541,7 +541,7 @@ Err PythiaDIAFFWorkflowSharedMethods::processBatch(
 }
 
 Err PythiaDIAFFWorkflowSharedMethods::buildTargetDecoyCandidateScorePairsPntrs(
-    QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> &targetDecoyCandidateScorePairs,
+    std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> &targetDecoyCandidateScorePairs,
     QVector<QPair<CandidateScoresTarget*, CandidateScoresDecoy*>> *targetDecoyCandidateScorePairsPntrs
     ) {
 
@@ -549,7 +549,7 @@ Err PythiaDIAFFWorkflowSharedMethods::buildTargetDecoyCandidateScorePairsPntrs(
 
     e = ErrorUtils::isNotEmpty(targetDecoyCandidateScorePairs); ree;
 
-    const int n = targetDecoyCandidateScorePairs.size();
+    const int n = static_cast<int>(targetDecoyCandidateScorePairs.size());
     targetDecoyCandidateScorePairsPntrs->resize(n);
     auto *src = targetDecoyCandidateScorePairs.data();
     auto *dst = targetDecoyCandidateScorePairsPntrs->data();

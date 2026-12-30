@@ -144,7 +144,7 @@ private:
     QVector<TargetDecoyCandidatePair*> m_targetDecoyCandidatePairsTopScores;
     QHash<TargetDecoyCandidatePair*, bool> m_entered;
 
-	QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> m_candidateScorePairs;
+	std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> m_candidateScorePairs;
 	QMap<PeptideSequenceWithModsChargeAndTargetKey , QPair<CandidateScoresTarget*, CandidateScoresDecoy*>> m_peptideKeyVsTargetDecoyCandidateScoresPntrs;
 
     PythiaParameters m_pythiaParameters;

@@ -39,7 +39,7 @@ public:
         );
 
     static Err buildCandidateScoresPtrs(
-        QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> &candidateScoresPairsVecBatch,
+        std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> &candidateScoresPairsVecBatch,
         QVector<CandidateScores*> *candidateScoresPntrs
         );
 
@@ -51,7 +51,7 @@ public:
 
     static Err processBatch(
             const QVector<Features> &features,
-            QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> &candidateScoresPairsVecBatch,
+            std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> &candidateScoresPairsVecBatch,
             const PythiaParameters &pythiaParameters,
             QVector<CandidateScores*> *candidateScoresVecBatchPntrs,
             QMap<int, int> *fdrVsCounts,
@@ -60,7 +60,7 @@ public:
         );
 
     static Err buildTargetDecoyCandidateScorePairsPntrs(
-        QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> &targetDecoyCandidateScorePairs,
+        std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> &targetDecoyCandidateScorePairs,
         QVector<QPair<CandidateScoresTarget*, CandidateScoresDecoy*>> *targetDecoyCandidateScorePairssPntrs
         );
 

@@ -48,7 +48,7 @@ private:
     TargetDecoyCandidatePairScoretron2 *m_targetDecoyCandidatePairScoretron;
 
     QVector<TargetDecoyCandidatePair*> *m_targetDecoyPairPntrs;
-    QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> m_candidateScorePairs;
+    std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> m_candidateScorePairs;
 
     QVector<float> m_weights;
 

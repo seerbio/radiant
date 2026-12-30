@@ -330,7 +330,7 @@ Err OptimizeMassAccuracyPPMSettertron::optimizePPM() {
     auto scoreOptimizationTranche = [&](
         const PythiaParameters &pythiaParams,
         const QVector<TargetDecoyCandidatePair*> &targetDecoyCandidatePointers,
-        QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScorePairs
+        std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScorePairs
         ) -> Err {
 
         ERR_INIT
@@ -364,8 +364,8 @@ Err OptimizeMassAccuracyPPMSettertron::optimizePPM() {
     auto buildCandidateScorePairsForSweep = [&](
         const PythiaParameters &pythiaParams,
         int trancheCountToUse,
-        QMap<QString, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> *firstTrancheScorePairsByPpm,
-        QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScorePairsForBatch
+        QMap<QString, std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> *firstTrancheScorePairsByPpm,
+        std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScorePairsForBatch
         ) -> Err {
 
         ERR_INIT
@@ -375,10 +375,11 @@ Err OptimizeMassAccuracyPPMSettertron::optimizePPM() {
 
         candidateScorePairsForBatch->clear();
         if (firstTrancheScorePairsByPpm->contains(cacheKey)) {
-            candidateScorePairsForBatch->append(firstTrancheScorePairsByPpm->value(cacheKey));
+            const auto &cached = firstTrancheScorePairsByPpm->value(cacheKey);
+            candidateScorePairsForBatch->insert(candidateScorePairsForBatch->end(), cached.begin(), cached.end());
         }
         else {
-            QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> firstTrancheCandidateScorePairs;
+            std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> firstTrancheCandidateScorePairs;
             e = scoreOptimizationTranche(
                 pythiaParams,
                 targetDecoyCandidatePointersTranched.first(),
@@ -386,17 +387,25 @@ Err OptimizeMassAccuracyPPMSettertron::optimizePPM() {
                 ); ree;
 
             firstTrancheScorePairsByPpm->insert(cacheKey, firstTrancheCandidateScorePairs);
-            candidateScorePairsForBatch->append(firstTrancheCandidateScorePairs);
+            candidateScorePairsForBatch->insert(
+                candidateScorePairsForBatch->end(),
+                std::make_move_iterator(firstTrancheCandidateScorePairs.begin()),
+                std::make_move_iterator(firstTrancheCandidateScorePairs.end())
+                );
         }
 
         for (int trancheIndex = 1; trancheIndex < trancheCountBounded; ++trancheIndex) {
-            QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> trancheCandidateScorePairs;
+            std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> trancheCandidateScorePairs;
             e = scoreOptimizationTranche(
                 pythiaParams,
                 targetDecoyCandidatePointersTranched.at(trancheIndex),
                 &trancheCandidateScorePairs
                 ); ree;
-            candidateScorePairsForBatch->append(trancheCandidateScorePairs);
+            candidateScorePairsForBatch->insert(
+                candidateScorePairsForBatch->end(),
+                std::make_move_iterator(trancheCandidateScorePairs.begin()),
+                std::make_move_iterator(trancheCandidateScorePairs.end())
+                );
         }
 
         ERR_RETURN
@@ -404,7 +413,7 @@ Err OptimizeMassAccuracyPPMSettertron::optimizePPM() {
 
     auto runPpmSweep = [&](
         int trancheCountToUse,
-        QMap<QString, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> *firstTrancheScorePairsByPpm,
+        QMap<QString, std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> *firstTrancheScorePairsByPpm,
         QVector<DOEResult> *resultsOut,
         PpmFitSummary *lastFitSummaryOut,
         QVector<float> *bestWeightsOut,
@@ -430,7 +439,7 @@ Err OptimizeMassAccuracyPPMSettertron::optimizePPM() {
 
             e = m_targetDecoyCandidatePairScoretron->setPythiaParameters(pythiaParams); ree;
 
-            QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> candidateScorePairsForBatch;
+            std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> candidateScorePairsForBatch;
             e = buildCandidateScorePairsForSweep(
                 pythiaParams,
                 trancheCountBounded,
@@ -489,7 +498,7 @@ Err OptimizeMassAccuracyPPMSettertron::optimizePPM() {
         ERR_RETURN
     };
 
-    QMap<QString, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> firstTrancheScorePairsByPpm;
+    QMap<QString, std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> firstTrancheScorePairsByPpm;
     QVector<DOEResult> results;
     PpmFitSummary finalFitSummary;
     QVector<float> bestWeights;
