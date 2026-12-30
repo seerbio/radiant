@@ -1158,7 +1158,7 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
         const QMap<MzTargetKey, TurboXIC*> &mzTargetKeyVsTurboXicPntrs,
         const QVector<float> &weights,
         QMap<MzTargetKey, QVector<TargetDecoyCandidatePair*>> *mzTargetKeyVsTargetDecoyCandidatePointers,
-        QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScoresPairsVec
+        std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScoresPairsVec
         ) const {
 
     ERR_INIT
@@ -1247,13 +1247,25 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
             );
     futures.waitForFinished();
 
+    size_t totalPairs = 0;
+    for (const QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> &results : futures) {
+        for (const QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> &r : results) {
+            e = r.first; ree;
+            totalPairs += static_cast<size_t>(r.second.size());
+        }
+    }
+    candidateScoresPairsVec->reserve(candidateScoresPairsVec->size() + totalPairs);
+
     for (const QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> &results : futures) {
 
         const QVector<QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>>> &result = results;
         for (const QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> &r : result) {
-            e = r.first; ree;
             const QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> &candidateScoresTargetMz = r.second;
-            candidateScoresPairsVec->append(candidateScoresTargetMz);
+            candidateScoresPairsVec->insert(
+                candidateScoresPairsVec->end(),
+                candidateScoresTargetMz.begin(),
+                candidateScoresTargetMz.end()
+                );
         }
     }
 #else
@@ -1265,7 +1277,11 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
 
         for (const QPair<Err, QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>>> &res : results) {
             e = res.first; ree;
-            candidateScoresPairsVec->append(res.second);
+            candidateScoresPairsVec->insert(
+                candidateScoresPairsVec->end(),
+                res.second.begin(),
+                res.second.end()
+                );
         }
     }
 #endif
@@ -1283,7 +1299,7 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
         const QVector<MsScanInfo> &msScanInfos,
         const QVector<float> &weights,
         QVector<TargetDecoyCandidatePair*> *targetDecoyCandidateAllPntrs,
-        QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScoresPairsVec,
+        std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScoresPairsVec,
         bool evictScanPointsOnComplete
         ) const {
 
@@ -1376,10 +1392,21 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
                 parallelScoreLogic
                 );
         futures.waitForFinished();
+        size_t totalPairs = 0;
+        for (const auto &results : futures) {
+            for (const auto &result : results) {
+                totalPairs += static_cast<size_t>(result.second.size());
+            }
+        }
+        candidateScoresPairsVec->reserve(totalPairs);
         for (const auto &results : futures) {
             for (const auto &result : results) {
                 e = result.first; ree;
-                candidateScoresPairsVec->append(result.second);
+                candidateScoresPairsVec->insert(
+                    candidateScoresPairsVec->end(),
+                    result.second.begin(),
+                    result.second.end()
+                    );
             }
         }
         ERR_RETURN
@@ -1640,10 +1667,10 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
     }
     // Match the prior round-robin tranche flattening so score-vector ordering
     // remains stable for downstream consumers.
-    int totalCandidateScorePairs = 0;
+    size_t totalCandidateScorePairs = 0;
     for (const ChunkResults &chunkResults : resultsByFlatChunk) {
         for (const auto &result : chunkResults) {
-            totalCandidateScorePairs += result.second.size();
+            totalCandidateScorePairs += static_cast<size_t>(result.second.size());
         }
     }
     candidateScoresPairsVec->reserve(totalCandidateScorePairs);

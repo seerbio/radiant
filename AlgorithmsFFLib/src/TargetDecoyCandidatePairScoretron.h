@@ -19,6 +19,7 @@
 #include "TurboXIC2D.h"
 
 #include <QSharedPointer>
+#include <vector>
 
 using namespace Error;
 
@@ -95,7 +96,7 @@ public:
             const QMap<MzTargetKey, TurboXIC*> &mzTargetKeyVsTurboXicPntrs,
             const QVector<float> &weights,
             QMap<MzTargetKey, QVector<TargetDecoyCandidatePair*>> *mzTargetKeyVsTargetDecoyCandidatePointers,
-            QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScoresPairsVec
+            std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScoresPairsVec
             ) const;
 
     Err scoreTargetDecoyPairs(
@@ -108,7 +109,7 @@ public:
         const QVector<MsScanInfo> &msScanInfos,
         const QVector<float> &weights,
         QVector<TargetDecoyCandidatePair*> *targetDecoyCandidateAllPntrs,
-        QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScoresPairsVec,
+        std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> *candidateScoresPairsVec,
         bool evictScanPointsOnComplete = false
         ) const;
 

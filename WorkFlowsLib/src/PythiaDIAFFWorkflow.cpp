@@ -33,6 +33,10 @@
 #include <QFileInfo>
 #include <QScopedValueRollback>
 #include <QSet>
+
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <QTextStream>
 #include <QThreadPool>
 #include <QtConcurrent/QtConcurrent>
@@ -2394,9 +2398,9 @@ Err PythiaDIAFFWorkflow::applyNeuralNetClassifier(
     QVector<QPair<CandidateScoresTarget*, CandidateScoresDecoy*>> targetDecoyCandidateScorePairsPntrs;
 
     auto rebuildTargetDecoyCandidateScorePairPointers =
-        [&targetDecoyCandidateScorePairsPntrs](QVector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> &candidateScorePairs) {
+        [&targetDecoyCandidateScorePairsPntrs](std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> &candidateScorePairs) {
             targetDecoyCandidateScorePairsPntrs.clear();
-            targetDecoyCandidateScorePairsPntrs.reserve(candidateScorePairs.size());
+            targetDecoyCandidateScorePairsPntrs.reserve(static_cast<int>(candidateScorePairs.size()));
             for (QPair<CandidateScoresTarget, CandidateScoresDecoy> &pr : candidateScorePairs) {
                 targetDecoyCandidateScorePairsPntrs.push_back({&pr.first, &pr.second});
             }
@@ -2419,6 +2423,62 @@ Err PythiaDIAFFWorkflow::applyNeuralNetClassifier(
         false,
         &candidateScoresTargetsAndDecoysNeuralNet
         ); ree;
+
+    int extraUnscoredTargets = 0;
+    int extraUnscoredDecoys = 0;
+    {
+        QSet<const CandidateScores*> keepSet;
+        keepSet.reserve(candidateScoresTargetsAndDecoysNeuralNet.size());
+        for (const CandidateScores *cs : candidateScoresTargetsAndDecoysNeuralNet) {
+            keepSet.insert(cs);
+        }
+
+        std::vector<QPair<CandidateScoresTarget, CandidateScoresDecoy>> compactedPairs;
+        compactedPairs.reserve(static_cast<size_t>(candidateScoresTargetsAndDecoysNeuralNet.size()));
+        QHash<const CandidateScores*, CandidateScores*> remappedPointers;
+        remappedPointers.reserve(candidateScoresTargetsAndDecoysNeuralNet.size());
+
+        for (auto &pair : m_candidateScorePairs) {
+            const bool keepTarget = keepSet.contains(&pair.first);
+            const bool keepDecoy = keepSet.contains(&pair.second);
+            if (!keepTarget && !keepDecoy) {
+                if (pair.first.targetDecoyCandidatePair->isDecoy()) {
+                    extraUnscoredDecoys += 2;
+                } else {
+                    ++extraUnscoredTargets;
+                    ++extraUnscoredDecoys;
+                }
+                continue;
+            }
+            const CandidateScores *oldFirst = &pair.first;
+            const CandidateScores *oldSecond = &pair.second;
+            compactedPairs.push_back(std::move(pair));
+            auto &movedPair = compactedPairs.back();
+            if (keepTarget) {
+                remappedPointers.insert(oldFirst, &movedPair.first);
+            }
+            if (keepDecoy) {
+                remappedPointers.insert(oldSecond, &movedPair.second);
+            }
+        }
+
+        const size_t beforePairs = m_candidateScorePairs.size();
+        m_candidateScorePairs.swap(compactedPairs);
+        compactedPairs.clear();
+        compactedPairs.shrink_to_fit();
+#if defined(__GLIBC__)
+        malloc_trim(0);
+#endif
+
+        for (CandidateScores *&cs : candidateScoresTargetsAndDecoysNeuralNet) {
+            cs = remappedPointers.value(cs, cs);
+        }
+        rebuildTargetDecoyCandidateScorePairPointers(m_candidateScorePairs);
+
+        qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed())
+                 << "Compacted candidate score pairs before neural net:"
+                 << beforePairs << "->" << m_candidateScorePairs.size();
+    }
 
     qDebug() << qPrintable(S_GLOBAL_TIMER.elapsed())
              << "Analyzing"
@@ -2513,7 +2573,9 @@ Err PythiaDIAFFWorkflow::applyNeuralNetClassifier(
         &targetDecoyCandidateScorePairsPntrs,
         false,
         false,
-        0.0
+        0.0,
+        extraUnscoredTargets,
+        extraUnscoredDecoys
         ); ree
 
     *candidateScoreClassifier = candidateScoresTargetsAndDecoysNeuralNet;

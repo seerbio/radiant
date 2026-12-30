@@ -44,7 +44,9 @@ public:
         QVector<QPair<CandidateScoresTarget*, CandidateScoresDecoy*>> *targetDecoyCandidateScorePairsPntrs,
         bool useMonotoneQValues = false,
         bool stratifyByTargetKey = false,
-        double localRtBinSeconds = 0.0
+        double localRtBinSeconds = 0.0,
+        int extraUnscoredTargetCount = 0,
+        int extraUnscoredDecoyCount = 0
     );
 
 };
