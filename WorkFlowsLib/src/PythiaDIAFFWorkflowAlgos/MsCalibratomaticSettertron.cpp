@@ -228,9 +228,12 @@ Err MsCalibratomaticSettertron::buildCalibration(MsCalibratomatic *msCalibratoma
             m_weights = weights;
         }
 
+        const int rtAnchorCount = fdrVsCounts.value(fdrKeyMassCalMS2) >= 200
+            ? fdrVsCounts.value(fdrKeyMassCalMS2)
+            : fdrVsCounts.value(fdrKey);
         e = honeIRTAndMassCalibration(
             &candidateScoresVecBatchPntrs,
-            fdrVsCounts.value(fdrKey),
+            rtAnchorCount,
             fdrVsCounts.value(fdrKeyMassCalMS2)
             ); ree;
 
