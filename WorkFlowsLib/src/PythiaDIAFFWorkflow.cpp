@@ -1283,11 +1283,14 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
             std::stable_sort(
                 candidateScoreClassifierPntrs.begin(),
                 candidateScoreClassifierPntrs.end(),
-                [&isDedupDecoy](const CandidateScores *left, const CandidateScores *right) {
-                    if (left->classifierScore != right->classifierScore) {
-                        return left->classifierScore < right->classifierScore;
+                [](const CandidateScores *left, const CandidateScores *right) {
+                    if (MathUtils::tSame(
+                            left->classifierScore,
+                            right->classifierScore,
+                            S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
+                        return left->discriminantScore > right->discriminantScore;
                     }
-                    return isDedupDecoy(left) > isDedupDecoy(right);
+                    return left->classifierScore < right->classifierScore;
                 });
             struct DedupBlock { int begin, end; double q; };
             std::vector<DedupBlock> blocks;
@@ -1297,8 +1300,10 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
             for (int begin = 0; begin < nDedup;) {
                 int end = begin;
                 while (end < nDedup
-                       && candidateScoreClassifierPntrs[end]->classifierScore
-                          == candidateScoreClassifierPntrs[begin]->classifierScore) {
+                       && MathUtils::tSame(
+                              candidateScoreClassifierPntrs[end]->classifierScore,
+                              candidateScoreClassifierPntrs[begin]->classifierScore,
+                              S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
                     isDedupDecoy(candidateScoreClassifierPntrs[end]) ? ++decoys : ++targets;
                     ++end;
                 }
