@@ -24,6 +24,7 @@ private Q_SLOTS:
     void distinctDecoyOriginsWithIdenticalDisplaySequences();
     void distinctChargesAndModificationsRemainDistinct();
     void emptyOrUnresolvedInput();
+    void retainsZeroEvidenceWinnerWhenRequested();
 };
 
 void PostNeuralNetCompetitionTests::disabledIsExactNoOp() {
@@ -261,6 +262,17 @@ void PostNeuralNetCompetitionTests::emptyOrUnresolvedInput() {
     QVector<CandidateScores*> rows{&first.scores, &second.scores};
     QCOMPARE(PostNeuralNetCompetition::apply(2, &rows), eNoError);
     QVERIFY(rows.isEmpty());
+}
+
+void PostNeuralNetCompetitionTests::retainsZeroEvidenceWinnerWhenRequested() {
+    CompetitionCandidateFixture winner("PEPTIDEK");
+    CompetitionCandidateFixture loser("PEPTIDER");
+    winner.scores.classifierScore = 0.05;
+    loser.scores.classifierScore = 0.25;
+    QVector<CandidateScores*> rows{&winner.scores, &loser.scores};
+    QCOMPARE(PostNeuralNetCompetition::apply(2, &rows, /*retainZeroEvidenceWinner=*/true), eNoError);
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rows.at(0), &winner.scores);
 }
 
 QTEST_MAIN(PostNeuralNetCompetitionTests)

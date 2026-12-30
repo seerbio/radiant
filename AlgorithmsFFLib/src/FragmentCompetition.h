@@ -49,6 +49,9 @@ public:
      * input order. Classifier scores are interpreted as probabilities, so
      * lower values have higher priority.
      *
+     * Groups with no unshared evidence are rejected by default; when
+     * retainZeroEvidenceWinner is true, the best tie-broken winner is retained.
+     *
      * Preserves surviving pointers in input order and never edits their scores.
      * Unscored no-peak placeholders pass through to the normal NN input filter.
      * Null rows are discarded when enabled. Disabled is an exact no-op.
@@ -57,7 +60,8 @@ public:
         bool enabled,
         QVector<CandidateScores*> *candidates,
         int minimumSharedFragments = 4,
-        TieBreakMetric tieBreakMetric = TieBreakMetric::DiscriminantScore);
+        TieBreakMetric tieBreakMetric = TieBreakMetric::DiscriminantScore,
+        bool retainZeroEvidenceWinner = false);
 };
 
 #endif
