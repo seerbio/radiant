@@ -1649,6 +1649,11 @@ namespace {
 
         ERR_INIT
 
+        if (integrationCounts.size() == 0 || integrationCounts.maxCoeff() < minPeakCount) {
+            *ionCountVec = Eigen::VectorX<float>::Zero(integrationCounts.size());
+            ERR_RETURN
+        }
+
         Eigen::VectorX<float> integrationVecLocal = integrationCounts;
         EigenUtils::thresholdVector(minPeakCount, &integrationVecLocal);
 
