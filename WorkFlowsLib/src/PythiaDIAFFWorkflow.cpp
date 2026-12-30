@@ -1284,13 +1284,10 @@ Err PythiaDIAFFWorkflow::processFile(const QString &msDataFilePath) {
                 candidateScoreClassifierPntrs.begin(),
                 candidateScoreClassifierPntrs.end(),
                 [](const CandidateScores *left, const CandidateScores *right) {
-                    if (MathUtils::tSame(
-                            left->classifierScore,
-                            right->classifierScore,
-                            S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
-                        return left->discriminantScore > right->discriminantScore;
+                    if (left->classifierScore != right->classifierScore) {
+                        return left->classifierScore < right->classifierScore;
                     }
-                    return left->classifierScore < right->classifierScore;
+                    return left->discriminantScore > right->discriminantScore;
                 });
             struct DedupBlock { int begin, end; double q; };
             std::vector<DedupBlock> blocks;
