@@ -137,9 +137,7 @@ Err PythiaDIAFFWorkflow::init(
     ERR_RETURN
 }
 
-namespace {
-
-    Err filterScoredCandidatesForNeuralNet(
+Err PythiaDIAFFWorkflow::filterScoredCandidatesForNeuralNet(
             int minMs2FragCount,
             int neuralNetCandidateLimit,
             bool stratifyByTargetKey,
@@ -186,12 +184,17 @@ namespace {
         for (int i = candidateScoresTargetsAndDecoys->size() - 1; i >= 0; --i) {
             const CandidateScores *cs = candidateScoresTargetsAndDecoys->at(i);
             if (cs != nullptr && cs->qValue < fdrTrainingThreshold) {
-                const float cutoffScore = cs->discriminantScore;
+                const double cutoffScore = cs->discriminantScore;
                 fdrPoolSize = i + 1;
                 while (fdrPoolSize < candidateScoresTargetsAndDecoys->size()
-                       && candidateScoresTargetsAndDecoys->at(fdrPoolSize) != nullptr
-                       && candidateScoresTargetsAndDecoys->at(fdrPoolSize)->discriminantScore >= cutoffScore) {
-                    ++fdrPoolSize;
+                       && candidateScoresTargetsAndDecoys->at(fdrPoolSize) != nullptr) {
+                    const double nextScore = candidateScoresTargetsAndDecoys->at(fdrPoolSize)->discriminantScore;
+                    if (nextScore >= cutoffScore
+                        || MathUtils::tSame(nextScore, cutoffScore, S_GLOBAL_SETTINGS.ROUNDING_PRECISION_DECIMAL)) {
+                        ++fdrPoolSize;
+                    } else {
+                        break;
+                    }
                 }
                 break;
             }
@@ -252,6 +255,8 @@ namespace {
 
         ERR_RETURN
     }
+
+namespace {
 
     Err populateAltIdTargetKeysLogic(const QVector<CandidateScores*> &candidateScoreses) {
 
