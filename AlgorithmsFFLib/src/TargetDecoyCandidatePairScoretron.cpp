@@ -469,6 +469,15 @@ Err TargetDecoyCandidatePairScoretron2::init(
     ERR_RETURN
 }
 
+void TargetDecoyCandidatePairScoretron2::clearLazyTargetFrames() {
+    clearTargetKeyScoringContextCache();
+    for (MsFrame *msFrame : m_mzTargetKeyVsMsFramePntr) {
+        delete msFrame;
+    }
+    m_mzTargetKeyVsMsFramePntr.clear();
+    m_diaTargetFrames.clear();
+}
+
 Err TargetDecoyCandidatePairScoretron2::buildMzTargetKeyVsMsFrames() {
 
     ERR_INIT
@@ -1291,7 +1300,9 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
 
     e = ErrorUtils::isTrue(m_pythiaParameters.isValid()); ree;
     e = ErrorUtils::isTrue(m_msReaderPointerAcc->ptr->isInit()); ree;
-    e = ErrorUtils::isFalse(m_diaTargetFrames.isEmpty()); ree;
+    if (!m_msReaderPointerAcc->useLazyLoading()) {
+        e = ErrorUtils::isFalse(m_diaTargetFrames.isEmpty()); ree;
+    }
     e = ErrorUtils::isNotEmpty(m_scanNumberVsScanTime); ree;
     e = ErrorUtils::isNotEmpty(features); ree;
 
@@ -1512,7 +1523,9 @@ Err TargetDecoyCandidatePairScoretron2::scoreTargetDecoyPairs(
             baseInput.msCalibratomatic = msCalibratomatic;
             baseInput.pythiaParameters = m_pythiaParameters;
             baseInput.scanTimeMinMax = m_scanTimeMinMax;
-            baseInput.diaTargetFrame = m_diaTargetFrames.value(baseInput.targetKey);
+            if (!m_msReaderPointerAcc->useLazyLoading()) {
+                baseInput.diaTargetFrame = m_diaTargetFrames.value(baseInput.targetKey);
+            }
             baseInput.turboXicMS1 = m_turboXICMS1;
             baseInput.minPeakCount = minPeakCount;
             baseInput.averagineTable = m_averagineTable;
@@ -1790,13 +1803,14 @@ Err TargetDecoyCandidatePairScoretron2::buildParallelInput(
     e = ErrorUtils::isFalse(targetDecoyCandidateAllPntrs->isEmpty()); ree;
     e = ErrorUtils::isTrue(m_pythiaParameters.isValid()); ree;
     e = ErrorUtils::isTrue(m_msReaderPointerAcc->ptr->isInit()); ree;
-    e = ErrorUtils::isNotEmpty(m_diaTargetFrames); ree;
+    if (!m_msReaderPointerAcc->useLazyLoading()) {
+        e = ErrorUtils::isNotEmpty(m_diaTargetFrames); ree;
+        e = ErrorUtils::isNotEmpty(m_mzTargetKeyVsMsFramePntr); ree;
+    }
 
 	if (m_msFrameMS1) {
 		e = ErrorUtils::isTrue(m_msFrameMS1->isValid()); ree;
 	}
-
-    e = ErrorUtils::isNotEmpty(m_mzTargetKeyVsMsFramePntr); ree;
     e = ErrorUtils::isNotEmpty(features); ree;
     e = ErrorUtils::isAboveThreshold(minPeakCount, 1.0f, ErrorUtilsParam::ExcludeThreshold); ree;
 
